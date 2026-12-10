@@ -47,7 +47,9 @@ window.renderManage=async function renderManage(container,user){
   const shell=h('div',undefined,'ce-author ce-rows'),picker=h('div',undefined,'ce-courses'),tabs=h('nav',undefined,'ce-tabs'),notice=h('div',undefined,'ce-state'),body=h('div',undefined,'ce-rows');
   notice.setAttribute('role','status');tabs.setAttribute('aria-label','管理功能');
   container.replaceChildren(shell);shell.append(h('h2',user.role==='admin'?'教務管理':'教師工作台'),picker,tabs,notice,body);
-  let courseId='',mode='教材',detail,version=0;
+  let courseId='',mode='教材',detail,version=0,teachers=[];
+  const courseStates=['草稿','已發布','封存'];
+  const courseValues=['draft','published','archived'];
   function message(t,error=false){notice.textContent=t;notice.className='ce-state'+(error?' ce-error':'');}
   function btn(text,act,secondary=false){
     const b=h('button',text,secondary?'secondary':'');b.type='button';
@@ -62,11 +64,32 @@ window.renderManage=async function renderManage(container,user){
   const next=async text=>{await refresh();message(text);};
   function courseEditor(c){
     const n=input('課程名稱','text',c?.title),desc=input('課程說明','textarea',c?.description,false);
-    const pub=select('發布狀態',[['0','草稿'],['1','發布給修課學生']],String(c?.published||0));
-    return card(c?'課程設定':'新增課程',form([n.wrap,desc.wrap,pub.wrap],c?'儲存設定':'建立課程',async()=>{
-      const v=await call('course',{id:c?.id,title:n.el.value,description:desc.el.value,published:pub.el.value==='1'});
+    n.el.maxLength=150;desc.el.maxLength=3000;
+    const pub=select('課程狀態',courseValues.map((value,i)=>[value,courseStates[i]]),courseValues[c?.published??0]);
+    let owner;
+    if(user.role==='admin'){
+      const options=[['','目前管理員代管'],...teachers.map(t=>[t.id,t.name+'（'+t.email+'）'])];
+      if(c?.teacher_id&&c.teacher_id!==user.id&&!teachers.some(t=>t.id===c.teacher_id))
+        options.push([c.teacher_id,'保留原授課者']);
+      owner=select('授課教師',options,c?.teacher_id===user.id?'':c?.teacher_id);
+    }
+    const edit=card(c?'課程設定':'新增課程',form([n.wrap,desc.wrap,pub.wrap,...(owner?[owner.wrap]:[])],c?'儲存設定':'建立課程',async()=>{
+      const payload={id:c?.id,title:n.el.value,description:desc.el.value,status:pub.el.value};
+      if(owner)payload.teacher_id=owner.el.value||user.id;
+      const v=await call('course',payload);
       courseId=v.id;mode='教材';await next('課程已儲存。');
     }));
+    if(c){
+      const confirmation=input('輸入完整課程名稱確認刪除');
+      const remove=form([confirmation.wrap],'永久刪除課程',async()=>{
+        if(confirmation.el.value!==c.title)throw Error('輸入的名稱與目前課程名稱不符。');
+        if(!window.confirm('確定永久刪除「'+c.title+'」？'))return;
+        await call('delete-course',{course_id:courseId,confirmation:confirmation.el.value});
+        courseId='';mode='教材';await next('課程已刪除。');
+      });
+      edit.append(toggle('刪除課程',box(note('將永久移除課程的影片、字幕、提問、進度、修課名單和短片。若只是暫停學生存取，可改用封存。'),remove)));
+    }
+    return edit;
   }
   async function upload(file,kind){
     if(file.size>64*1024*1024)throw new Error('檔案超過 64 MB，請改用影片網址。');
@@ -112,17 +135,59 @@ window.renderManage=async function renderManage(container,user){
     body.append(card('課程教材',...(rows.length?rows:[note('尚未加入教材。')])),card('加入教材',add));
   }
   function roster(){
-    const emails=input('學生 Email，可用換行或逗號分隔','textarea');
-    const rows=detail.students.map(s=>row(h('strong',s.name),note(s.email),btn('撤銷修課',async()=>{
-      if(!confirm('確定撤銷 '+s.name+' 的修課資格？'))return;
-      await call('unenroll',{course_id:courseId,user_id:s.id});await next('已撤銷修課資格。');
-    },true)));
-    const csv=files('從 CSV 讀入 Email','.csv,text/csv');
-    csv.el.onchange=async()=>{try{const f=csv.el.files[0];if(!f)return;if(f.size>200000)throw new Error('名單檔案過大');const addresses=(await f.text()).match(/[^\s",;<>@]+@[^\s",;<>@]+/g)||[];emails.el.value=[...new Set(addresses)].join('\n');}catch(e){message(e.message,true);}};
-    body.append(card('加入修課學生',note('學生先完成註冊，再用註冊 Email 加入。'),form([emails.wrap,csv.wrap],'加入名單',async()=>{
-      const r=await call('enroll',{course_id:courseId,emails:emails.el.value});
-      await next('成功比對 '+r.matched+' 位學生。'+(r.missing.length?'查無學生帳號：'+r.missing.join('、'):''));
-    })),card('修課名單 · '+rows.length,...(rows.length?rows:[note('目前沒有修課學生。')])));
+    const emails=input('學生 Email（可用換行或逗號分隔）','textarea');
+    const csv=files('UTF-8 CSV 名單（最多 200 筆）','.csv,text/csv');
+    const preview=h('div',undefined,'ce-rows');
+    const stateNames={add:'加入已有帳號',create:'建立帳號並加入',skip:'略過'};
+    let csvText='';
+    function showReport(summary,committed){
+      const stats=note((committed?'已建立 ':'預計建立 ')+summary.created+' 個新帳號、加入 '+summary.added+' 個已有帳號、略過 '+summary.skipped+' 列。');
+      stats.setAttribute('role','status');
+      const list=h('ol');
+      for(const v of summary.rows){
+        const li=h('li','第 '+v.row+' 行 · '+(v.name?v.name+' · ':'')+(v.email||'無 Email')+' · '+stateNames[v.state]+(v.reason?' · '+v.reason:''));
+        list.append(li);
+      }
+      const breakdown=toggle('逐列結果（'+summary.rows.length+' 筆）',list);breakdown.open=true;
+      if(committed){
+        preview.replaceChildren(stats,breakdown);
+        return;
+      }
+      const submit=btn('確認匯入',async()=>{
+        const result=await call('roster-import',{course_id:courseId,csv:csvText});
+        csvText='';csv.el.value='';showReport(result,true);
+        const fresh=await call('detail?course='+encodeURIComponent(courseId));
+        detail=fresh;
+        const rosterList=body.querySelector('#ce-roster-list');
+        rosterList.replaceChildren(...rosterNodes(fresh.students));
+      });
+      preview.replaceChildren(stats,breakdown,...(summary.created+summary.added?[submit]:[]));
+    }
+    function rosterNodes(students){
+      return students.length?students.map(s=>row(h('strong',s.name),note(s.email),btn('撤銷修課',async()=>{
+        if(!confirm('確定撤銷 '+s.name+' 的修課資格？既有問答與觀看進度會保留。'))return;
+        await call('unenroll',{course_id:courseId,user_id:s.id});await next('已撤銷修課資格。');
+      },true))):[note('目前沒有修課學生。')];
+    }
+    csv.el.onchange=()=>{csvText='';preview.replaceChildren();};
+    const previewForm=form([csv.wrap],'預檢名單',async()=>{
+      const file=csv.el.files[0];
+      if(!file)throw Error('請先選擇 CSV 檔。');
+      if(file.size>200000)throw Error('CSV 名單檔最大 200 KB。');
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+      const report=await call('roster-preview',{course_id:courseId,csv:text});
+      if(csv.el.files[0]!==file)return;
+      csvText=text;showReport(report,false);
+    });
+    const rosterList=box(...rosterNodes(detail.students));rosterList.id='ce-roster-list';
+    body.append(
+      card('逐筆加入',note('請輸入已註冊學生的完整 Email。'),form([emails.wrap],'加入修課名單',async()=>{
+        const r=await call('enroll',{course_id:courseId,emails:emails.el.value});
+        await next('成功比對 '+r.matched+' 位學生。'+(r.missing.length?'無可加入的帳號：'+r.missing.join('、'):''));
+      })),
+      card('CSV 名單預檢與匯入',note('欄位需要「姓名、Email、學號」。新帳號以學號為初始密碼，首次登入需修改。'),previewForm,preview),
+      card('修課名單',rosterList)
+    );
   }
   function review(){
     const stages={draft:'腳本草稿',returned:'待修改',pending:'等待審核',published:'已發布',archived:'已封存'};
@@ -169,9 +234,12 @@ window.renderManage=async function renderManage(container,user){
     })),card('帳號與權限',...accounts),card('問題回報',...(reports.length?reports:[note('沒有待查閱的回報。')]))];
   }
   async function refresh(){
-    const token=++version;const courses=await call('courses');if(token!==version)return;
+    const token=++version;
+    const [courses,assignable]=await Promise.all([call('courses'),user.role==='admin'?call('teachers'):[]]);
+    if(token!==version)return;
+    teachers=assignable;
     if(!courses.some(c=>c.id===courseId))courseId=courses[0]?.id||'';
-    const choice=select('目前課程',courses.map(c=>[c.id,c.title+(c.published?'':'（草稿）')]),courseId);
+    const choice=select('目前課程',courses.map(c=>[c.id,c.title+'（'+courseStates[c.published]+'）'+(user.role==='admin'&&c.teacher_name?' · '+c.teacher_name:'')]),courseId);
     choice.el.onchange=async()=>{courseId=choice.el.value;mode='教材';try{await refresh();}catch(e){message(e.message,true);}};
     picker.replaceChildren(...(courses.length?[choice.wrap]:[]),btn('新增課程',()=>{mode='新增';return refresh();}));
     const views=[...(courseId?['教材','修課名單','教學短片','課程設定']:[]),...(user.role==='admin'?['全站管理']:[])];

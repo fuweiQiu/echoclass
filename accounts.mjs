@@ -16,7 +16,7 @@ const emailOf=value=>String(value||'').trim().toLowerCase();
 const validEmail=email=>email.length<=200&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const validPassword=value=>typeof value==='string'&&value.length>=8&&value.length<=160;
 const validName=name=>name.length>0&&name.length<=80;
-const publicUser=({id,email,name,role})=>({id,email,name,role});
+const publicUser=({id,email,name,role,must_change_password})=>({id,email,name,role,mustChangePassword:Boolean(must_change_password)});
 function equal(a,b){
   if(a.length!==b.length)return false;
   let diff=0;
@@ -27,7 +27,7 @@ async function passwordHash(password,salt){
   const key=await crypto.subtle.importKey('raw',bytes(password),'PBKDF2',false,['deriveBits']);
   return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:100000,salt:bytes(salt)},key,256));
 }
-async function credential(password){
+export async function credential(password){
   const salt=crypto.randomUUID();
   return salt+':'+await passwordHash(password,salt);
 }
@@ -52,7 +52,8 @@ export async function resolveSession(req,db){
   if(!entry)return {session,user:null};
   const demo=Object.values(demoAccounts).find(account=>account.id===entry.user_id);
   if(demo)return {session,user:{...demo,demo:true}};
-  return {session,user:await first(db,'SELECT id,email,name,role FROM users WHERE id=? AND disabled=0',entry.user_id)};
+  const user=await first(db,'SELECT id,email,name,role,must_change_password FROM users WHERE id=? AND disabled=0',entry.user_id);
+  return {session,user:user?publicUser(user):null};
 }
 const ip=req=>req.headers.get('cf-connecting-ip')||'local';
 async function rate(db,bucket,now,ttl){
@@ -139,7 +140,7 @@ async function reset(req,env,path,data){
   }
   const next=await credential(password);
   const results=await db.batch([
-    db.prepare('UPDATE users SET password=? WHERE id=? AND email=? AND password=? AND EXISTS(SELECT 1 FROM password_resets WHERE user_id=? AND digest=? AND expires>? AND failures<5)').bind(next,row.user_id,email,row.password,row.user_id,row.digest,Date.now()),
+    db.prepare('UPDATE users SET password=?,must_change_password=0 WHERE id=? AND email=? AND password=? AND EXISTS(SELECT 1 FROM password_resets WHERE user_id=? AND digest=? AND expires>? AND failures<5)').bind(next,row.user_id,email,row.password,row.user_id,row.digest,Date.now()),
     db.prepare('DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)').bind(row.user_id,row.user_id,next),
     db.prepare('DELETE FROM password_resets WHERE user_id=? AND digest=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)').bind(row.user_id,row.digest,row.user_id,next)
   ]);
@@ -183,6 +184,7 @@ export async function accountAPI(req,env,path,user,session){
       return json({error:'請檢查姓名、Email 與新密碼格式。'},400);
     const row=await first(db,'SELECT * FROM users WHERE id=? AND disabled=0',user.id);
     if(!row)return json({error:'帳號已停用。'},403);
+    if(row.must_change_password&&(!changePassword||data.newPassword===data.currentPassword))return json({error:'請將初始密碼改成不同的新密碼。'},400);
     const sensitive=email!==row.email||changePassword;
     if(sensitive){
       const attempts=await rate(db,await digest('profile|'+user.id),Date.now(),TTL);
@@ -191,13 +193,13 @@ export async function accountAPI(req,env,path,user,session){
         return json({error:'請輸入正確的目前密碼。'},403);
     }
     const next=changePassword?await credential(data.newPassword):row.password;
-    const updated=await run(db,'UPDATE OR IGNORE users SET name=?,email=?,password=? WHERE id=? AND email=? AND password=? AND disabled=0',name,email,next,user.id,row.email,row.password);
+    const updated=await run(db,'UPDATE OR IGNORE users SET name=?,email=?,password=?,must_change_password=? WHERE id=? AND email=? AND password=? AND disabled=0',name,email,next,changePassword?0:row.must_change_password,user.id,row.email,row.password);
     if(!updated.meta.changes)return json({error:'Email 已使用或帳號資料已更新，請重新整理再試。'},409);
     if(sensitive)await db.batch([
       db.prepare('DELETE FROM password_resets WHERE user_id=?').bind(user.id),
       db.prepare('DELETE FROM sessions WHERE user_id=? AND id<>?').bind(user.id,session)
     ]);
-    return json({user:{...user,name,email}});
+    return json({user:{...user,name,email,mustChangePassword:changePassword?false:!!row.must_change_password}});
   }
   if(['/api/login','/api/admin/login','/api/register','/api/bootstrap','/api/password/request','/api/password/confirm'].includes(path)){
     if(req.method!=='POST')return json({error:'不支援此方法。'},405);

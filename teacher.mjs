@@ -1,4 +1,6 @@
 import {generateText, transcribeMedia} from './ai.mjs';
+import {CLASSROOM_DEMO,COURSE_STATE,canManageCourse,canReadCourse,cleanupCourseMedia,readCourse} from './courses.mjs';
+import {importRoster} from './roster.mjs';
 
 export const extraSchema = `
 CREATE TABLE IF NOT EXISTS media_files(id TEXT PRIMARY KEY,course_id TEXT NOT NULL,kind TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL);
@@ -47,11 +49,12 @@ export function parseCaptions(source) {
   return rows.sort((a,b)=>a.start-b.start);
 }
 async function courseAccess(db,user,id,write=false) {
-  const course=await one(db,'SELECT * FROM courses WHERE id=?',id);
+  if(write&&id===CLASSROOM_DEMO)fail(403,'公開示範課程無法修改。');
+  const course=await readCourse(db,id);
   if(!course) fail(404,'找不到課程');
-  if(user.role==='admin' || (user.role==='teacher'&&course.teacher_id===user.id)) return course;
-  if(!write && course.published && await one(db,'SELECT 1 AS ok FROM enrollments WHERE user_id=? AND course_id=?',user.id,id)) return course;
-  fail(403,'沒有此課程的存取權');
+  const allowed=write?canManageCourse(course,user):await canReadCourse(db,course,user);
+  if(!allowed) fail(403,'沒有此課程的存取權');
+  return course;
 }
 function staff(user) { if(!['teacher','admin'].includes(user.role)) fail(403,'需要教師權限'); }
 function admin(user) { if(user.role!=='admin') fail(403,'需要管理員權限'); }
@@ -109,7 +112,8 @@ async function upload(req,env,user,params) {
   const id=uid();
   await env.FILES.put(id,req.body,{httpMetadata:{contentType:mime}});
   try {
-    await run(env.DB,'INSERT INTO media_files VALUES(?,?,?,?,?)',id,course.id,params.get('kind')==='short'?'short':'lesson',mime,size);
+    const saved=await run(env.DB,"INSERT INTO media_files SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM courses WHERE id=? AND (?='admin' OR teacher_id=?))",id,course.id,params.get('kind')==='short'?'short':'lesson',mime,size,course.id,user.role,user.id);
+    if(!saved.meta.changes)fail(409,'課程權限或狀態已變更，請重新整理。');
   } catch(e) { await env.FILES.delete(id); throw e; }
   return json({url:mediaPrefix+id},201);
 }
@@ -142,7 +146,7 @@ async function createScript(db,env,courseId,question) {
   await run(db,'INSERT INTO shorts(id,course_id,title,script,sources) VALUES(?,?,?,?,?)',id,courseId,question,script,JSON.stringify(selected));
   return json({id,script},201);
 }
-export async function manage(req,env,user,path=new URL(req.url).pathname) {
+export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
   try {
     if(!user) fail(401,'請先登入');
     const db=env.DB;
@@ -150,7 +154,12 @@ export async function manage(req,env,user,path=new URL(req.url).pathname) {
     const route=path.replace(/^\/api\/manage\/?/,'');
     const get=req.method==='GET';
     if(route.startsWith('media/') && (get||req.method==='HEAD')) return await serveMedia(req,env,user,route.slice(6));
-    if(get&&route==='announcements') return json(await all(db,'SELECT * FROM platform_announcements ORDER BY rowid DESC LIMIT 20'));
+    if(get&&route==='announcements') return json(await all(db,`SELECT a.id,a.title,a.body,a.created_at,a.course_id
+      FROM platform_announcements a LEFT JOIN courses c ON c.id=a.course_id
+      WHERE a.course_id IS NULL OR c.id IS NOT NULL AND (
+        ?='admin' OR (?='teacher' AND c.teacher_id=?) OR
+        (?='student' AND c.published=1 AND EXISTS(SELECT 1 FROM enrollments e WHERE e.course_id=c.id AND e.user_id=?))
+      ) ORDER BY a.rowid DESC LIMIT 20`,user.role,user.role,user.id,user.role,user.id));
     if(get&&route==='shorts') {
       const course=await courseAccess(db,user,params.get('course')||'');
       return json(await all(db,"SELECT * FROM shorts WHERE course_id=? AND status='published' ORDER BY rowid DESC",course.id));
@@ -163,15 +172,43 @@ export async function manage(req,env,user,path=new URL(req.url).pathname) {
       await run(db,'INSERT INTO issue_reports(id,user_id,description) VALUES(?,?,?)',uid(),user.id,str(data.description,2000,'問題描述'));return json({ok:true},201);
     }
     staff(user);
-    if(get&&route==='courses') return json(user.role==='admin'?await all(db,'SELECT * FROM courses ORDER BY rowid DESC'):await all(db,'SELECT * FROM courses WHERE teacher_id=? ORDER BY rowid DESC',user.id));
+    if(get&&route==='courses') {
+      const selection=`SELECT c.*,u.name teacher_name,(SELECT count(*) FROM enrollments e WHERE e.course_id=c.id) student_count
+        FROM courses c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.id<>?`;
+      return json(user.role==='admin'?
+        await all(db,selection+' ORDER BY c.rowid DESC',CLASSROOM_DEMO):
+        await all(db,selection+' AND c.teacher_id=? ORDER BY c.rowid DESC',CLASSROOM_DEMO,user.id));
+    }
+    if(get&&route==='teachers') {
+      admin(user);
+      return json(await all(db,"SELECT id,name,email FROM users WHERE role='teacher' AND disabled=0 ORDER BY name,email"));
+    }
     if(get&&route==='detail') return await courseDetail(db,user,params.get('course')||'');
     if(!get&&route==='course') {
-      const id=data.id||uid(),title=str(data.title,150,'課程名稱'),description=String(data.description||'').slice(0,3000);
-      if(data.id) {
-        await courseAccess(db,user,id,true);
-        await run(db,'UPDATE courses SET title=?,description=?,published=? WHERE id=?',title,description,data.published?1:0,id);
-      } else await run(db,'INSERT INTO courses(id,title,description,teacher_id,published) VALUES(?,?,?,?,?)',id,title,description,user.id,data.published?1:0);
-      return json({id});
+      const title=str(data.title,150,'課程名稱'),description=String(data.description||'').slice(0,3000);
+      const status=data.status??(data.published?'published':'draft');
+      if(!Object.hasOwn(COURSE_STATE,status))fail(400,'課程狀態無效。');
+      const state=COURSE_STATE[status];
+      const previous=data.id?await courseAccess(db,user,data.id,true):null;
+      const teacherId=user.role==='admin'?(data.teacher_id||previous?.teacher_id||user.id):user.id;
+      if(teacherId!==user.id && teacherId!==previous?.teacher_id &&
+        !await one(db,"SELECT id FROM users WHERE id=? AND role='teacher' AND disabled=0",teacherId))
+        fail(400,'請選擇啟用中的教師。');
+      const id=previous?.id||uid();
+      const result=previous?
+        await run(db,"UPDATE courses SET title=?,description=?,published=?,teacher_id=? WHERE id=? AND (?='admin' OR teacher_id=?)",title,description,state,teacherId,id,user.role,user.id):
+        await run(db,'INSERT INTO courses(id,title,description,teacher_id,published) VALUES(?,?,?,?,?)',id,title,description,teacherId,state);
+      if(!result.meta.changes)fail(409,'課程權限或狀態已變更。');
+      return json({id,status});
+    }
+    if(!get&&route==='delete-course') {
+      const course=await courseAccess(db,user,data.course_id||'',true);
+      if(data.confirmation!==course.title)fail(400,'請輸入完整課程名稱以確認。');
+      const result=await run(db,"DELETE FROM courses WHERE id=? AND title=? AND (?='admin' OR teacher_id=?)",course.id,course.title,user.role,user.id);
+      if(!result.meta.changes)fail(409,'課程內容已變更，請重新整理。');
+      const cleanup=cleanupCourseMedia(env,course.id);
+      if(ctx?.waitUntil)ctx.waitUntil(cleanup);else await cleanup;
+      return json({ok:true});
     }
     if(route==='admin'&&get) {
       admin(user);
@@ -194,17 +231,19 @@ export async function manage(req,env,user,path=new URL(req.url).pathname) {
       admin(user);await run(db,'INSERT INTO platform_announcements(id,title,body) VALUES(?,?,?)',uid(),str(data.title,100,'標題'),str(data.body,2000,'公告'));return json({ok:true});
     }
     const course=await courseAccess(db,user,data.course_id||'',true);
+    if(!get&&['roster-preview','roster-import'].includes(route))
+      return json(await importRoster(db,course,user,data.csv,route==='roster-preview'));
     if(!get&&route==='enroll') {
       const emails=[...new Set(str(data.emails,20000,'Email').toLowerCase().split(/[\s,;]+/).filter(Boolean))];
       if(emails.length>200) fail(400,'一次最多 200 個帳號');
       const students=[],missing=[];
-      for (let i=0;i<emails.length;i+=80) students.push(...await all(db,"SELECT id,email FROM users WHERE role='student' AND lower(email) IN ("+emails.slice(i,i+80).map(()=>'?').join(',')+')',...emails.slice(i,i+80)));
+      for (let i=0;i<emails.length;i+=80) students.push(...await all(db,"SELECT id,email FROM users WHERE role='student' AND disabled=0 AND email COLLATE NOCASE IN ("+emails.slice(i,i+80).map(()=>'?').join(',')+')',...emails.slice(i,i+80)));
       const found=new Set(students.map(s=>s.email.toLowerCase()));
       for(const email of emails) if(!found.has(email)) missing.push(email);
-      if(students.length) await db.batch(students.map(s=>stmt(db,'INSERT OR IGNORE INTO enrollments(user_id,course_id) VALUES(?,?)',s.id,course.id)));
+      if(students.length) await db.batch(students.map(s=>stmt(db,"INSERT OR IGNORE INTO enrollments(user_id,course_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM courses WHERE id=? AND (?='admin' OR teacher_id=?))",s.id,course.id,course.id,user.role,user.id)));
       return json({matched:students.length,missing});
     }
-    if(!get&&route==='unenroll') {await run(db,'DELETE FROM enrollments WHERE course_id=? AND user_id=?',course.id,data.user_id||''); return json({ok:true});}
+    if(!get&&route==='unenroll') {await run(db,"DELETE FROM enrollments WHERE course_id=? AND user_id=? AND EXISTS(SELECT 1 FROM courses WHERE id=? AND (?='admin' OR teacher_id=?))",course.id,data.user_id||'',course.id,user.role,user.id); return json({ok:true});}
     if(!get&&route==='video') {
       const id=uid(),title=str(data.title,180,'影片標題'),url=await videoURL(db,course.id,data.url,'lesson');
       const rows=data.captions?parseCaptions(data.captions):[];

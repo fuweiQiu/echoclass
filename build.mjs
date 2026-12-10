@@ -28,7 +28,7 @@ fs.writeFileSync('generated.mjs','export const assets='+JSON.stringify(assets)+'
 const schema=[baseSchema,extraSchema,lineSchema].join('\n').split(';').map(s=>s.trim()).filter(Boolean).join(';\n--> statement-breakpoint\n')+';\n';
 fs.mkdirSync('drizzle/meta',{recursive:true});
 fs.writeFileSync('drizzle/0000_classroom.sql',schema);
-fs.writeFileSync('drizzle/meta/_journal.json',JSON.stringify({version:'7',dialect:'sqlite',entries:[{idx:0,version:'6',when:1796803200000,tag:'0000_classroom',breakpoints:true},{idx:1,version:'6',when:1796860800000,tag:'0001_accounts',breakpoints:true}]}));
+fs.writeFileSync('drizzle/meta/_journal.json',JSON.stringify({version:'7',dialect:'sqlite',entries:[{idx:0,version:'6',when:1796803200000,tag:'0000_classroom',breakpoints:true},{idx:1,version:'6',when:1796860800000,tag:'0001_accounts',breakpoints:true},{idx:2,version:'6',when:1796864400000,tag:'0002_course_lifecycle',breakpoints:true}]}));
 fs.mkdirSync('dist/.openai',{recursive:true});
 fs.copyFileSync('.openai/hosting.json','dist/.openai/hosting.json');
 await build({entryPoints:['worker.mjs'],bundle:true,format:'esm',platform:'browser',outfile:'dist/server/index.js'});

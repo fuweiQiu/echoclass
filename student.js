@@ -144,6 +144,7 @@
     );
   }
   function nav(current) {
+    if (state.user?.mustChangePassword) return '<a href="#profile" class="active">我的帳號</a>';
     const links = [
       ["home", "book", "我的教室"],
       ["line", "chat", "LINE 助教"],
@@ -613,7 +614,7 @@
         await api("/api/" + action, input);
         if (!root.isConnected) return;
         await syncIdentity();
-        const next = openDestination() || (isStaff() ? "manage" : "home");
+        const next = state.user?.mustChangePassword ? "profile" : openDestination() || (isStaff() ? "manage" : "home");
         if (setup) location.assign("/admin#manage");
         else location.hash = next;
       } catch (err) {
@@ -668,7 +669,7 @@
     }
     const {user,hasAvatar} = await api("/api/account");
     if (!root.isConnected) return;
-    root.innerHTML = heading("我的帳號") + '<section class="auth panel"><h2>' + role + '資料</h2>' +
+    root.innerHTML = heading("我的帳號") + (user.mustChangePassword ? '<p class="notice">請將學號初始密碼改成至少 8 字元的新密碼，即可進入課程。</p>' : "") + '<section class="auth panel"><h2>' + role + '資料</h2>' +
       '<form id="profileForm"><label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required value="' + e(user.name) + '"></label>' +
       '<label>Email<input class="field" name="email" type="email" maxlength="200" autocomplete="email" required value="' + e(user.email) + '"></label>' +
       '<label>目前密碼（更改 Email 或密碼時必填）<input class="field" name="currentPassword" type="password" maxlength="160" autocomplete="current-password"></label>' +
@@ -687,6 +688,7 @@
         state.user=updated;pForm.elements.currentPassword.value="";pForm.elements.newPassword.value="";
         const name=document.querySelector(".accountname");if(name)name.textContent=updated.name;
         tell(status,"個人資料已儲存。");
+        if(user.mustChangePassword&&!updated.mustChangePassword) location.hash="home";
       }catch(err){tell(status,err.message,true);}
       finally{b.disabled=false;}
     };
@@ -795,7 +797,8 @@
   }
   async function render() {
     const token = ++generation;
-    const { page, id } = route();
+    let { page, id } = route();
+    if (state.user?.mustChangePassword) page = "profile";
     const titles = {
       home: "我的教室",
       course: "課程教室",

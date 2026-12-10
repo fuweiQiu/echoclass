@@ -128,7 +128,7 @@ async function eventReply(env,event,origin) {
   const db = env.DB;
   if (/^[a-f0-9]{16}$/i.test(input)) {
     const code = input.toUpperCase();
-    const valid = await db.prepare('SELECT lc.user_id FROM line_codes lc JOIN users u ON u.id=lc.user_id WHERE code=? AND expires>? AND u.disabled=0').bind(code,Date.now()).first();
+    const valid = await db.prepare('SELECT lc.user_id FROM line_codes lc JOIN users u ON u.id=lc.user_id WHERE code=? AND expires>? AND u.disabled=0 AND u.must_change_password=0 AND u.role=\'student\'').bind(code,Date.now()).first();
     if (!valid) return '綁定碼已失效，請回到網站重新取得。';
     const claim = await db.batch([
       db.prepare('INSERT OR REPLACE INTO line_links(line_id,user_id,course_id) SELECT ?,user_id,NULL FROM line_codes WHERE code=? AND expires>?').bind(id,code,Date.now()),
@@ -136,7 +136,7 @@ async function eventReply(env,event,origin) {
     ]);
     return claim[0].meta.changes ? '綁定成功。輸入「課程」即可查看修習的課程。' : '綁定碼已失效。';
   }
-  const linked = await db.prepare('SELECT l.* FROM line_links l JOIN users u ON u.id=l.user_id WHERE l.line_id=? AND u.disabled=0').bind(id).first();
+  const linked = await db.prepare('SELECT l.* FROM line_links l JOIN users u ON u.id=l.user_id WHERE l.line_id=? AND u.disabled=0 AND u.must_change_password=0 AND u.role=\'student\'').bind(id).first();
   if (!linked) return '請先登入回課網站，取得 LINE 綁定碼並貼到此對話。';
   if (input==='解除綁定') {
     await db.prepare('DELETE FROM line_links WHERE line_id=?').bind(id).run();
@@ -149,7 +149,10 @@ async function eventReply(env,event,origin) {
   if (select) {
     const course = courses[Number(select[1])-1];
     if (!course) return '找不到這個編號。輸入「課程」查看清單。';
-    await db.prepare('UPDATE line_links SET course_id=? WHERE line_id=?').bind(course.id,id).run();
+    const updated=await db.prepare(`UPDATE line_links SET course_id=? WHERE line_id=? AND EXISTS(
+      SELECT 1 FROM courses c JOIN enrollments e ON e.course_id=c.id WHERE c.id=? AND c.published=1 AND e.user_id=line_links.user_id
+    )`).bind(course.id,id,course.id).run();
+    if(!updated.meta.changes)return '此課程目前無法存取，請重新選課。';
     return '已選擇「'+course.title+'」，現在可以提問。';
   }
   const current = courses.find(c=>c.id===linked.course_id) || (!linked.course_id && courses.length===1 ? courses[0] : null);
@@ -164,12 +167,18 @@ async function eventReply(env,event,origin) {
   if (used.n>=limit) return '今日的 '+limit+' 次提問已用完。';
   const {results: recent} = await db.prepare('SELECT question FROM questions WHERE user_id=? AND course_id=? ORDER BY created_at DESC LIMIT 1').bind(linked.user_id,current.id).all();
   const result = await answer(env,current.id,input,recent);
-  const saved = await db.prepare('INSERT OR IGNORE INTO questions(id,user_id,course_id,question,answer,sources) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM questions WHERE user_id=? AND created_at>='+startOfDay+')<?').bind(questionId,linked.user_id,current.id,input,result.answer,JSON.stringify(result.sources),linked.user_id,limit).run();
+  const saved = await db.prepare(`INSERT OR IGNORE INTO questions(id,user_id,course_id,question,answer,sources) SELECT ?,?,?,?,?,?
+    WHERE (SELECT COUNT(*) FROM questions WHERE user_id=? AND created_at>=${startOfDay})<?
+    AND EXISTS(SELECT 1 FROM courses c JOIN enrollments e ON e.course_id=c.id
+      JOIN line_links l ON l.user_id=e.user_id JOIN users u ON u.id=e.user_id
+      WHERE c.id=? AND c.published=1 AND l.line_id=? AND l.user_id=? AND u.disabled=0 AND u.must_change_password=0 AND u.role='student')
+  `).bind(questionId,linked.user_id,current.id,input,result.answer,JSON.stringify(result.sources),linked.user_id,limit,current.id,id,linked.user_id).run();
   return saved.meta.changes ? formatReply(result,origin,current.id) : '今日提問已達上限或此則問題已處理。';
 }
 export async function line(req,env,user,path) {
   if (!env.LINE_CHANNEL_SECRET || !env.LINE_CHANNEL_ACCESS_TOKEN) return lineJSON({error:'此網站尚未連接 LINE 官方帳號。'},503);
   if (path==='/api/line-bind') {
+    if(user&&user.role!=='student')return lineJSON({error:'課程助教綁定僅供學生使用。'},403);
     if (!user) return lineJSON({error:'請先登入。'},401);
     if (req.method==='DELETE') {
       await env.DB.batch([env.DB.prepare('DELETE FROM line_codes WHERE user_id=?').bind(user.id),env.DB.prepare('DELETE FROM line_links WHERE user_id=?').bind(user.id)]);
