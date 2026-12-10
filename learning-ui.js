@@ -123,6 +123,32 @@ export function mountChat(root,{course,signedIn,api,onSource}){
  let id=null,messages=[],guestKey=course,hasMore=false,version=0,busy=false,poll;
  const query=(path,extra={})=>path+'?'+new URLSearchParams({course_id:course,...extra}).toString();
  function info(text,error=false){status.hidden=!text;status.className=error?'error':'hint';status.textContent=text;}
+ function originalText(source){
+  const box=make('p'),text=String(source.text||''),excerpt=String(source.excerpt||'');
+  const offset=excerpt?text.indexOf(excerpt):-1;
+  if(offset<0){box.textContent=text||'這是早期回答保留的片段。';return box;}
+  box.append(document.createTextNode(text.slice(0,offset)),make('mark',excerpt),
+   document.createTextNode(text.slice(offset+excerpt.length)));
+  return box;
+ }
+ function evidenceCard(target,index){
+  if(target.removed)return make('p',(target.title||'原影片')+' · 內容已下架');
+  const card=make('div');card.className='evidence-card';
+  const source=make('button','〔'+(target.number||index+1)+'〕 '+clock(target.start)+'–'+clock(target.end)+'　'+(target.title||'參考片段'));
+  source.type='button';source.className='ref';source.onclick=()=>onSource(target);
+  const transcript=make('details');transcript.append(make('summary','查看逐字稿原文'),originalText(target));
+  if(navigator.clipboard){
+   const share=make('button','複製時間點連結');share.type='button';share.className='smallbutton';
+   share.onclick=async()=>{
+    const jump=new URL('/',location.origin);
+    jump.search=new URLSearchParams({course,video:target.video_id,t:String(Math.floor(target.start))}).toString();
+    try{await navigator.clipboard.writeText(jump.href);info('已複製影片時間點連結。');}
+    catch{info('無法寫入剪貼簿，請從影片引用開啟時間點。',true);}
+   };
+   transcript.append(share);
+  }
+  card.append(source,transcript);return card;
+ }
  function paint(){
   older.hidden=!hasMore;
   const rows=messages.map(message=>{
@@ -130,19 +156,26 @@ export function mountChat(root,{course,signedIn,api,onSource}){
    article.append(make('h3',message.question));
    const text=make('p',message.state==='pending'?'正在查找課程片段…':message.state==='failed'?(message.error||'回答未完成。'):(message.answer||''));
    if(message.state==='failed')text.className='error';
+   if(message.state==='completed'){
+    const tag=make('p',message.status==='no_match'?'教材證據不足':message.cached?
+      (message.match==='similar'?'引用相似常見問題的答案':'引用已核對的常見問題答案'):'找到教材依據');
+    tag.className=message.status==='no_match'?'evidence-status no-match':'evidence-status';
+    article.append(tag);
+   }
    article.append(text);
-   if(message.state==='failed'){
+   if(message.state==='failed'&&!['COURSE_ACCESS_DENIED','QUESTION_INVALID','QUESTION_TOO_LONG','QA_DAILY_LIMIT_EXCEEDED'].includes(message.code)){
     const retry=make('button','重新嘗試');retry.className='smallbutton';retry.type='button';
     retry.onclick=()=>void send(message.question,message.id,true);
     article.append(retry);
    }
    const refs=make('div');refs.className='refs';
-   for(const target of message.sources||[]){
-    if(target.removed){
-     const removed=make('span',(target.title||'原影片')+' · 內容已下架');removed.className='hint';refs.append(removed);continue;
-    }
-    const source=make('button',clock(target.start)+'–'+clock(target.end)+'　'+(target.title||'參考片段'));
-    source.type='button';source.className='ref';source.onclick=()=>onSource(target);refs.append(source);
+   const evidence=message.sources||[];
+   refs.append(...evidence.slice(0,2).map(evidenceCard));
+   if(evidence.length>2){
+    const more=make('details');
+    more.append(make('summary','顯示更多參考片段（'+(evidence.length-2)+'）'),
+      ...evidence.slice(2).map((entry,i)=>evidenceCard(entry,i+2)));
+    refs.append(more);
    }
    article.append(refs);return article;
   });
@@ -211,7 +244,7 @@ export function mountChat(root,{course,signedIn,api,onSource}){
    else{paint();await choices();}
   }catch(err){
    const row=messages.find(x=>x.id===uuid);
-   if(row){row.state='failed';row.error=err.message;paint();}
+   if(row){row.state='failed';row.error=err.message;row.code=err.code;paint();}
    else info(err.message,true);
   }finally{
    busy=false;

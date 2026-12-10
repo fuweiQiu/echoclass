@@ -185,14 +185,19 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
     staff(user);
     if(get&&route==='courses') {
       const selection=`SELECT c.*,u.name teacher_name,(SELECT count(*) FROM enrollments e WHERE e.course_id=c.id) student_count
-        FROM courses c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.id<>?`;
+        FROM courses c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.teacher_id<>'system'`;
       return json(user.role==='admin'?
-        await all(db,selection+' ORDER BY c.rowid DESC',CLASSROOM_DEMO):
-        await all(db,selection+' AND c.teacher_id=? ORDER BY c.rowid DESC',CLASSROOM_DEMO,user.id));
+        await all(db,selection+' ORDER BY c.rowid DESC'):
+        await all(db,selection+' AND c.teacher_id=? ORDER BY c.rowid DESC',user.id));
     }
     if(get&&route==='teachers') {
       admin(user);
       return json(await all(db,"SELECT id,name,email FROM users WHERE role='teacher' AND disabled=0 ORDER BY name,email"));
+    }
+    if(get&&route==='faq'){
+      const course=await courseAccess(db,user,params.get('course')||'',true);
+      const rows=await all(db,'SELECT query,hits,last_hit FROM faq_cache WHERE course_id=? AND expires>? ORDER BY hits DESC,rowid DESC LIMIT 20',course.id,Date.now());
+      return json({items:rows.map(({query,...row})=>({...row,question:query.slice(query.indexOf(':',query.indexOf(':')+1)+1)}))});
     }
     if(get&&route==='detail') return await courseDetail(db,user,params.get('course')||'');
     if(!get&&route==='course') {

@@ -5,11 +5,11 @@ export async function readCourse(db,id) {
   return db.prepare('SELECT * FROM courses WHERE id=?').bind(id).first();
 }
 export function canManageCourse(course,user) {
-  return Boolean(course&&course.id!==CLASSROOM_DEMO&&(user?.role==='admin'||(user?.role==='teacher'&&course.teacher_id===user.id)));
+  return Boolean(course&&course.teacher_id!=='system'&&(user?.role==='admin'||(user?.role==='teacher'&&course.teacher_id===user.id)));
 }
 export async function canReadCourse(db,course,user) {
   if(!course)return false;
-  if(course.id===CLASSROOM_DEMO)return true;
+  if(course.teacher_id==='system')return true;
   if(!user||user.mustChangePassword)return false;
   if(canManageCourse(course,user))return true;
   if(user.role!=='student'||course.published!==COURSE_STATE.published)return false;

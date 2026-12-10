@@ -118,9 +118,9 @@
       j = await r.json();
     } catch {}
     if (!r.ok)
-      throw Error(
+      throw Object.assign(Error(
         j.error || j.message || "服務暫時無法使用（" + r.status + "）",
-      );
+      ),{code:j.code,status:r.status});
     return j;
   }
   function tell(box, message, bad = false) {
@@ -229,7 +229,7 @@
     return (
       '<article class="feature"><div class="copy"><span class="eyebrow">' +
       ic("book") +
-      (same(course.id, "demo") ? "公開示範課程" : "我的課程") +
+      (course.public_demo ? "公開示範課程" : "我的課程") +
       "</span><h2>" +
       e(course.title) +
       "</h2><p>" +
@@ -262,41 +262,15 @@
     const result = await api("/api/courses");
     if (token !== generation) return;
     state.courses = result.courses || [];
-    const selected = state.courses.find((c) => !same(c.id, "demo")) ||
-      state.courses[0] || {
-        id: "demo",
-        title: "主鍵與外鍵",
-        description: "用資料庫課程練習觀看影片、提問與跳轉片段。",
-      };
-    const others = state.courses.filter((c) => !same(c.id, selected.id));
-    if (!same(selected.id, "demo") && !others.some((c) => same(c.id, "demo")))
-      others.push({
-        id: "demo",
-        title: "公開示範教室",
-        description: "體驗主鍵與外鍵課程",
-      });
-    root.innerHTML =
-      heading(
-        "我的教室",
-        state.user
-          ? "選擇課程，繼續觀看影片或向教材提問。"
-          : "先進入示範課體驗，登入後即可查看修習的課程。",
-      ) +
-      feature(selected) +
-      (others.length
-        ? '<div class="sectionhead"><h2>其他課程</h2></div><div class="tiles">' +
-          others
-            .map((c) =>
-              tile(
-                pathCourse(c.id),
-                "book",
-                c.title,
-                c.description || "進入課程",
-              ),
-            )
-            .join("") +
-          "</div>"
-        : "") +
+    const publicCourses=state.courses.filter(c=>c.public_demo);
+    const enrolled=state.courses.filter(c=>!c.public_demo);
+    const featured=enrolled[0]||publicCourses[0];
+    const makeTiles=courses=>courses.map(c=>tile(pathCourse(c.id),"book",c.title,c.description||"進入課程")).join("");
+    const extraDemos=publicCourses.filter(c=>c.id!==featured?.id);
+    root.innerHTML=heading("我的教室",state.user?"選擇課程，繼續觀看影片或向教材提問。":"公開課程可直接觀看和提問。登入後可查看正式修課。")+
+      (featured?feature(featured):'<p class="notice">目前沒有可用課程。</p>')+
+      (enrolled.length>1?'<div class="sectionhead"><h2>我的其他課程</h2></div><div class="tiles">'+makeTiles(enrolled.slice(1))+'</div>':"")+
+      (extraDemos.length?'<div class="sectionhead"><h2>公開示範課程</h2></div><div class="tiles">'+makeTiles(extraDemos)+'</div>':"")+
       '<div class="sectionhead"><h2>學習工具</h2></div><div class="quickgrid">' +
       tile(
         "#line",
@@ -341,11 +315,12 @@
     const tracked=signedIn&&state.user.role==="student";
     const {mountChat,trackPlayback}=await import("/learning-ui.js");
     if(!root.isConnected||d!==state.data)return;
+    const example={"demo":"主鍵和外鍵有什麼差別？","demo-statistics":"中位數是什麼？","demo-python":"字典怎麼用？","demo-media":"如何交叉查證？"}[course.id];
     root.innerHTML =
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
       '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
-      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="例如：這堂課怎麼解釋主鍵？" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
+      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
       '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
       (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
        (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
@@ -565,7 +540,7 @@
     };
   }
   function demoManage(root){
-    root.innerHTML=heading("系統管理展示") + '<section class="panel"><h2>展示管理員</h2><p>這裡使用示範資料。正式管理員登入後可管理帳號、課程、教材、公告及問題回報。</p><dl><dt>示範課程</dt><dd>資料庫入門：主鍵與外鍵</dd><dt>教材</dt><dd>1 部影片</dd><dt>公開展示帳號</dt><dd>學生與管理員</dd></dl><a class="btn" href="/?course=demo">查看示範課程</a></section>';
+    root.innerHTML=heading("系統管理展示") + '<section class="panel"><h2>展示管理員</h2><p>這裡使用示範資料。正式管理員登入後可管理帳號、課程、教材、公告及問題回報。</p><dl><dt>示範課程</dt><dd>資料庫、統計、Python、媒體素養</dd><dt>教材</dt><dd>4 部影片</dd><dt>公開展示帳號</dt><dd>學生與管理員</dd></dl><a class="btn" href="/?course=demo">查看示範課程</a></section>';
   }
   function line(root) {
     root.innerHTML =

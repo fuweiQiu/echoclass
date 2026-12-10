@@ -34,7 +34,7 @@ export async function cleanupDeletedVideo(env,course){
 export function mountChoices(db,user,course){
  return all(db,`SELECT v.id,v.title,c.title course_title
    FROM videos v JOIN courses c ON c.id=v.course_id LEFT JOIN video_jobs j ON j.id=v.id
-   WHERE c.id<>? AND c.id<>'demo' AND (?='admin' OR c.teacher_id=?)
+   WHERE c.id<>? AND c.teacher_id<>'system' AND (?='admin' OR c.teacher_id=?)
    AND (j.id IS NULL OR j.status='completed')
    AND NOT EXISTS(SELECT 1 FROM video_mounts m WHERE m.course_id=? AND m.video_id=v.id)
    ORDER BY c.title,v.title`,course.id,user.role,user.id,course.id);
@@ -55,7 +55,7 @@ export async function manageLibrary(env,user,course,action,data,ctx){
   const result=await db.prepare(`INSERT OR IGNORE INTO video_mounts(course_id,video_id)
     SELECT dc.id,v.id FROM videos v JOIN courses sc ON sc.id=v.course_id JOIN courses dc ON dc.id=?
     LEFT JOIN video_jobs j ON j.id=v.id
-    WHERE v.id=? AND sc.id<>'demo' AND (?='admin' OR (sc.teacher_id=? AND dc.teacher_id=?))
+    WHERE v.id=? AND sc.teacher_id<>'system' AND (?='admin' OR (sc.teacher_id=? AND dc.teacher_id=?))
     AND (j.id IS NULL OR j.status='completed')
     AND NOT EXISTS(SELECT 1 FROM course_video_scope x JOIN videos existing ON existing.id=x.video_id
       WHERE x.course_id=dc.id AND (existing.id=v.id OR (v.youtube_id IS NOT NULL AND existing.youtube_id=v.youtube_id)))`).bind(course.id,id,user.role,user.id,user.id).run();

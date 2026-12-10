@@ -141,6 +141,12 @@ window.renderManage=async function renderManage(container,user){
     body.append(card('課程影片管理',...(rows.length?rows:[note('目前沒有影片。')]),btn('清除本課程問答快取',async()=>{
       await call('clear-faq',{course_id:courseId});message('問答快取已清除。');
     },true)));
+    const faq=await call('faq?course='+encodeURIComponent(courseId));
+    if(workbench.isConnected){
+      const content=(faq.items||[]).map(item=>row(h('strong',item.question),note('快取命中 '+item.hits+' 次')));
+      body.append(card('常見問題快取',note('顯示本課程近期有效的答案快取，不包含學生帳號。'),
+        ...(content.length?content:[note('目前沒有已儲存的常見問題。')])));
+    }
     const {renderVideoWorkbench}=await import('/video-workbench.js');
     if(workbench.isConnected)await renderVideoWorkbench(workbench,courseId);
   }

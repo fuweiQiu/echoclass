@@ -1,6 +1,6 @@
 import { line } from './ai.mjs';
 import { manage } from './teacher.mjs';
-import { assets,demoSegments } from './generated.mjs';
+import { assets,demos } from './generated.mjs';
 import { accountAPI, json, resetEnabled, resolveSession } from './accounts.mjs';
 import { mediaJobs } from './video-jobs.mjs';
 import { chatAPI } from './conversations.mjs';
@@ -10,11 +10,17 @@ import { canReadCourse, readCourse } from './courses.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
-const demo={id:'demo',title:'資料庫入門：主鍵與外鍵',description:'從學生名單與選課紀錄，認識主鍵、外鍵與參照完整性。'};
+const publicDemos=demos.map(({id,title,description})=>({id,title,description,public_demo:1}));
 let seeded;
 async function seed(db){
  const insert=(sql,...args)=>db.prepare(sql).bind(...args);
- await db.batch([insert("INSERT OR IGNORE INTO courses VALUES(?,?,?,?,?)",'demo',demo.title,demo.description,'system',1),insert('INSERT OR IGNORE INTO videos(id,course_id,title,url) VALUES(?,?,?,?)','demo-video','demo','主鍵與外鍵','/demo.mp4'),...demoSegments.map((s,i)=>insert('INSERT OR IGNORE INTO segments VALUES(?,?,?,?,?)','demo-'+i,'demo-video',s.start,s.end,s.text))]);
+ const values=demos.flatMap(demo=>{
+  const video=demo.id+'-video';
+  return [insert('INSERT OR IGNORE INTO courses VALUES(?,?,?,?,?)',demo.id,demo.title,demo.description,'system',1),
+    insert('INSERT OR IGNORE INTO videos(id,course_id,title,url) VALUES(?,?,?,?)',video,demo.id,demo.videoTitle,'/'+demo.id+'.mp4'),
+    ...demo.segments.map((s,i)=>insert('INSERT OR IGNORE INTO segments VALUES(?,?,?,?,?)',demo.id+'-'+i,video,s.start,s.end,s.text))];
+ });
+ await db.batch(values);
 }
 function serveAsset(path,request){
  const asset=assets[path==='/'||path==='/admin'||path==='/admin/'?'/index.html':path]; if(!asset)return null;
@@ -44,13 +50,13 @@ async function application(req,env,ctx){
  if(p.startsWith('/api/manage/video-jobs/'))return mediaJobs(req,env,user,p);
  if(p.startsWith('/api/manage/'))return manage(req,env,user,p,ctx);
  if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
- if(p==='/api/courses')return json({courses:user?await all(db,"SELECT id,title,description FROM courses WHERE id='demo' OR teacher_id=? OR ?='admin' OR (?='student' AND published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?)) ORDER BY id='demo' DESC,title",user.id,user.role,user.role,user.id):[demo]});
+ if(p==='/api/courses')return json({courses:user?await all(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE teacher_id='system' OR teacher_id=? OR ?='admin' OR (?='student' AND published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?)) ORDER BY id='demo' DESC,title",user.id,user.role,user.role,user.id):publicDemos});
  const body=req.method==='POST'?await req.json():null;
  const course=String(body?.course_id||url.searchParams.get('course_id')||(p==='/api/course'?url.searchParams.get('id'):'')||'');
- if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'請先登入並確認修課資格'},403);
+ if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'這門課尚未開放，或你目前沒有修課資格。',code:'COURSE_ACCESS_DENIED',sources:[]},403);
  if(p==='/api/course'&&req.method==='GET'){
   const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
-  return json({course:await first(db,'SELECT id,title,description FROM courses WHERE id=?',course),videos,
+  return json({course:await first(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE id=?",course),videos,
     shorts:await all(db,"SELECT title,url FROM shorts WHERE course_id=? AND status='published'",course),
     ...await watchState(db,user,course)});
  }
@@ -59,5 +65,5 @@ async function application(req,env,ctx){
   return json(await chatAPI(env,user,course,p,body,url.searchParams));
  return json({error:'找不到此操作'},404);
 }
-export default {async fetch(req,env,ctx){try{return await application(req,env,ctx)}catch(e){if(!e.status)console.error('EchoClass request:',e.message);return json({error:e.status?e.message:e instanceof SyntaxError?'資料格式錯誤':'服務暫時無法完成操作'},e.status||(e instanceof SyntaxError?400:500))}}};
+export default {async fetch(req,env,ctx){try{return await application(req,env,ctx)}catch(e){if(!e.status)console.error('EchoClass request:',e.message);return json({code:e.code||(e instanceof SyntaxError?'QUESTION_INVALID':'QA_SERVICE_FAILED'),error:e.status?e.message:e instanceof SyntaxError?'資料格式錯誤':'服務暫時無法完成操作'},e.status||(e instanceof SyntaxError?400:500))}}};
 

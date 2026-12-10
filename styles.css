@@ -735,3 +735,12 @@ a.tile:hover {
 .talk-controls select {min-width:0;flex:1 1 12rem}
 .talk-controls button {flex:0 0 auto}
 #questions [hidden] {display:none!important}
+
+.evidence-status {display:inline-flex;align-self:start;border-radius:.35rem;background:#e5f3e9;color:#24513b;padding:.2rem .55rem;margin:.2rem 0;font-size:.9rem;font-weight:650}
+.evidence-status.no-match {background:#f8efda;color:#6a4a20}
+#chat .refs {display:grid;gap:.6rem}
+.evidence-card {border:1px solid #dce7e1;border-radius:.55rem;padding:.55rem .7rem;min-width:0}
+.evidence-card details {margin-top:.4rem}
+.evidence-card summary, .refs > details > summary {cursor:pointer;color:#285747}
+.evidence-card details p {margin:.45rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.evidence-card mark {background:#d9f1d0;color:#263c37}
