@@ -1,0 +1,35 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import {build} from 'esbuild';
+import {baseSchema} from './schema.mjs';
+import {extraSchema} from './teacher.mjs';
+import {lineSchema} from './ai.mjs';
+import QRCode from 'qrcode';
+fs.mkdirSync('.local',{recursive:true});
+const secretPath='.local/admin-setup-code.txt';
+if(!fs.existsSync(secretPath))fs.writeFileSync(secretPath,crypto.randomBytes(32).toString('base64url'),{mode:0o600});
+const hash=crypto.createHash('sha256').update(fs.readFileSync(secretPath,'utf8').trim()).digest('hex');
+const assets={};
+for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8','student.js':'text/javascript; charset=utf-8','teacher-ui.js':'text/javascript; charset=utf-8','styles.css':'text/css; charset=utf-8','demo.mp4':'video/mp4','icon-192.png':'image/png','icon-512.png':'image/png','browser-transcribe.js':'text/javascript; charset=utf-8'})){
+ if(name==='browser-transcribe.js'&&!fs.existsSync(name))continue;
+ const binary=type.startsWith('video/')||type.startsWith('image/');
+ let data=fs.readFileSync(name,binary?'base64':'utf8');
+ if(name==='index.html') data=data.replace('</head>','<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png"></head>').replace('</body>','<script src="/install.js"></script></body>');
+ assets['/'+name]={data,type,binary};
+}
+const add=(url,type,data)=>assets[url]={type,data};
+add('/manifest.webmanifest','application/manifest+json',JSON.stringify({id:'/',name:'回課 EchoClass',short_name:'回課',lang:'zh-Hant',start_url:'/',display:'standalone',theme_color:'#263c37',background_color:'#f7f9f6',icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}));
+add('/install.js','text/javascript',"if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});");
+add('/sw.js','text/javascript',"self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));");
+const site=process.env.SITE_ORIGIN||'https://echoclass-study-1217.qiu1013.chatgpt.site';
+await QRCode.toFile('class-qr.png',site,{width:640,margin:4});
+assets['/class-qr.png']={type:'image/png',binary:true,data:fs.readFileSync('class-qr.png','base64')};
+fs.writeFileSync('generated.mjs','export const assets='+JSON.stringify(assets)+';\nexport const demoSegments='+fs.readFileSync('segments.json','utf8')+';\nexport const bootstrapHash='+JSON.stringify(hash)+';\n');
+const schema=[baseSchema,extraSchema,lineSchema].join('\n').split(';').map(s=>s.trim()).filter(Boolean).join(';\n--> statement-breakpoint\n')+';\n';
+fs.mkdirSync('drizzle/meta',{recursive:true});
+fs.writeFileSync('drizzle/0000_classroom.sql',schema);
+fs.writeFileSync('drizzle/meta/_journal.json',JSON.stringify({version:'7',dialect:'sqlite',entries:[{idx:0,version:'6',when:1796803200000,tag:'0000_classroom',breakpoints:true}]}));
+fs.mkdirSync('dist/.openai',{recursive:true});
+fs.copyFileSync('.openai/hosting.json','dist/.openai/hosting.json');
+await build({entryPoints:['worker.mjs'],bundle:true,format:'esm',platform:'browser',outfile:'dist/server/index.js'});
+
