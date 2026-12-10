@@ -50,3 +50,11 @@ python video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email
 背景執行器需要保持運作，預設會索取教師登入密碼並只取能管理的課程。可取消教師頁面的「使用此瀏覽器自動處理」選項，讓執行器接手。也可加上 `--once` 只處理目前排隊中的影片。
 
 如需從有權管理的 YouTube 影片讀取字幕，或將上傳的影片同步到組織頻道，請在伺服器設定 `YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET` 與 `YOUTUBE_REFRESH_TOKEN`，授權時使用 YouTube 可讀取字幕且可上傳的權限（例如 `youtube.force-ssl`）。第三方影片的字幕仍需權限，無法下載時可匯入字幕。Google 可能限制未審核 OAuth 專案上傳的影片為私人，系統收到此結果會保留站內影片並顯示同步失敗。
+
+## 教材掛載、觀看與對話
+
+教師可在「教材」掛載其他可管理課程中已就緒的影片。解除掛載只影響目前課程；永久刪除原片會撤下所有掛載、清除索引與相關課程快取，並嘗試將由本站同步的 YouTube 影片設為私人。
+
+登入的學生實際播放覆蓋 80% 就會標記完成，並保存上次播放位置。直接播放的檔案使用瀏覽器影音事件，YouTube 使用官方 IFrame Player API。
+
+網頁對話按課程和個人保存。每則問題最多 50 字。Web 和 LINE 共用提問額度，預設每日 5 次、每人每月 150 次、全站每月 3000 次（依台灣時間重置）。管理員可設定 `DAILY_QUESTION_LIMIT`、`MONTHLY_USER_QUESTION_LIMIT` 與 `MONTHLY_SITE_QUESTION_LIMIT` 調整。

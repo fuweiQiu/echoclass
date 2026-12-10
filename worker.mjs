@@ -1,8 +1,11 @@
-import { answer,line } from './ai.mjs';
+import { line } from './ai.mjs';
 import { manage } from './teacher.mjs';
 import { assets,demoSegments } from './generated.mjs';
 import { accountAPI, json, resetEnabled, resolveSession } from './accounts.mjs';
 import { mediaJobs } from './video-jobs.mjs';
+import { chatAPI } from './conversations.mjs';
+import { reportViewing,watchState } from './watch-progress.mjs';
+import { visibleVideosSQL } from './video-library.mjs';
 import { canReadCourse, readCourse } from './courses.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
@@ -42,27 +45,19 @@ async function application(req,env,ctx){
  if(p.startsWith('/api/manage/'))return manage(req,env,user,p,ctx);
  if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
  if(p==='/api/courses')return json({courses:user?await all(db,"SELECT id,title,description FROM courses WHERE id='demo' OR teacher_id=? OR ?='admin' OR (?='student' AND published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?)) ORDER BY id='demo' DESC,title",user.id,user.role,user.role,user.id):[demo]});
- const body=req.method==='POST'?await req.json():{};
- let course=String(body.course_id||url.searchParams.get('id')||'');
- if(p==='/api/progress')course=(await first(db,'SELECT course_id FROM videos WHERE id=?',body.video_id||''))?.course_id;
+ const body=req.method==='POST'?await req.json():null;
+ const course=String(body?.course_id||url.searchParams.get('course_id')||(p==='/api/course'?url.searchParams.get('id'):'')||'');
  if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'請先登入並確認修課資格'},403);
- if(p==='/api/course'){
-  const history=user?await all(db,'SELECT question,answer,sources FROM (SELECT rowid,question,answer,sources FROM questions WHERE user_id=? AND course_id=? ORDER BY rowid DESC LIMIT 30) ORDER BY rowid',user.id,course):[];
-  return json({course:await first(db,'SELECT id,title,description FROM courses WHERE id=?',course),videos:await all(db,"SELECT v.id,v.title,v.url FROM videos v LEFT JOIN video_jobs j ON j.id=v.id WHERE v.course_id=? AND (j.id IS NULL OR j.status='completed')",course),history:history.map(h=>({...h,sources:JSON.parse(h.sources||'[]')})),shorts:await all(db,"SELECT title,url FROM shorts WHERE course_id=? AND status='published'",course),progress:user?(await all(db,'SELECT p.video_id FROM progress p JOIN videos v ON v.id=p.video_id WHERE p.user_id=? AND v.course_id=?',user.id,course)).map(r=>r.video_id):[]});
+ if(p==='/api/course'&&req.method==='GET'){
+  const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
+  return json({course:await first(db,'SELECT id,title,description FROM courses WHERE id=?',course),videos,
+    shorts:await all(db,"SELECT title,url FROM shorts WHERE course_id=? AND status='published'",course),
+    ...await watchState(db,user,course)});
  }
- if(p==='/api/progress'&&req.method==='POST'){if(user)await run(db,'INSERT OR IGNORE INTO progress VALUES(?,?)',user.id,body.video_id);return json({ok:true})}
- if(p==='/api/ask'&&req.method==='POST'){
-  const q=String(body.question||'').trim();if(!q||q.length>200)return json({error:'請輸入 1 至 200 字的問題'},400);
-  let history=[];
-  if(user){const count=await first(db,"SELECT count(*) n FROM questions WHERE user_id=? AND created_at>=datetime('now','+8 hours','start of day','-8 hours')",user.id);
-   if(count.n>=Number(env.DAILY_QUESTION_LIMIT||5))return json({error:'今天的提問額度已用完'},429);
-   history=(await all(db,'SELECT question,answer FROM questions WHERE user_id=? AND course_id=? ORDER BY rowid DESC LIMIT 3',user.id,course)).reverse();}
-  const result=await answer(user?env:{...env,GEMINI_API_KEY:''},course,q,history);
-  if(!await canReadCourse(db,await readCourse(db,course),user))return json({error:'課程存取權已變更。'},403);
-  if(user)await run(db,'INSERT INTO questions(id,user_id,course_id,question,answer,sources) VALUES(?,?,?,?,?,?)',crypto.randomUUID(),user.id,course,q,result.answer,JSON.stringify(result.sources));
-  return json(result);
- }
+ if(p==='/api/progress'&&req.method==='POST')return json(await reportViewing(db,user?.role==='student'?user:null,course,body));
+ if((p==='/api/conversations'&&['GET','POST'].includes(req.method))||(p==='/api/conversation'&&req.method==='GET')||(p==='/api/ask'&&req.method==='POST'))
+  return json(await chatAPI(env,user,course,p,body,url.searchParams));
  return json({error:'找不到此操作'},404);
 }
-export default {async fetch(req,env,ctx){try{return await application(req,env,ctx)}catch(e){console.error('EchoClass request:',e.message);return json({error:e instanceof SyntaxError?'資料格式錯誤':'服務暫時無法完成操作'},e instanceof SyntaxError?400:500)}}};
+export default {async fetch(req,env,ctx){try{return await application(req,env,ctx)}catch(e){if(!e.status)console.error('EchoClass request:',e.message);return json({error:e.status?e.message:e instanceof SyntaxError?'資料格式錯誤':'服務暫時無法完成操作'},e.status||(e instanceof SyntaxError?400:500))}}};
 

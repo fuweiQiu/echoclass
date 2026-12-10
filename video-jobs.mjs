@@ -1,3 +1,4 @@
+import {contentChange} from './video-library.mjs';
 import {canManageCourse,readCourse} from './courses.mjs';
 import {parseCaptions} from './teacher.mjs';
 import {authorizedCaptions,beginMirror,mirrorPart,youtubeEnabled,youtubeId,youtubeURL} from './youtube.mjs';
@@ -75,7 +76,7 @@ async function newBatch(env,user,data){
   const mirror=data.mirror===true;
   if(mirror&&!youtubeEnabled(env))fail(503,'尚未設定 YouTube OAuth。');
   const now=Date.now();
-  const existing=await all(db,'SELECT url,youtube_id FROM videos WHERE course_id=?',course);
+  const existing=await all(db,'SELECT v.url,v.youtube_id FROM course_video_scope m JOIN videos v ON v.id=m.video_id WHERE m.course_id=?',course);
   const ids=new Set(existing.map(v=>v.youtube_id||youtubeId(v.url)).filter(Boolean));
   const inserts=[stmt(db,'INSERT INTO video_batches(id,course_id,owner_id) VALUES(?,?,?)',id,course,user.id)];
   for(const input of inputs){
@@ -192,6 +193,7 @@ async function saveTranscript(db,job,token,captions){
     commands.push(stmt(db,'WITH incoming(id,video_id,start,end,text) AS (VALUES '+group.map(()=>'(?,?,?,?,?)').join(',')+
       ') INSERT INTO segments SELECT * FROM incoming WHERE '+guard,...group.flatMap(row=>[uuid(),job.id,row.start,row.end,row.text]),job.id,commit));
   }
+  commands.push(...contentChange(db,job.id,guard,[job.id,commit]));
   commands.push(stmt(db,`INSERT OR IGNORE INTO platform_announcements(id,title,body,course_id)
     SELECT ?,'教材已可觀看與提問',?,? WHERE `+guard,'video-ready-'+job.id,job.title,job.course_id,job.id,commit));
   const result=await db.batch(commands);

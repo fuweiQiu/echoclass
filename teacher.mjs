@@ -1,6 +1,7 @@
 import {generateText, transcribeMedia} from './ai.mjs';
-import {CLASSROOM_DEMO,COURSE_STATE,canManageCourse,canReadCourse,cleanupCourseMedia,readCourse} from './courses.mjs';
+import {CLASSROOM_DEMO,COURSE_STATE,canManageCourse,canReadCourse,readCourse} from './courses.mjs';
 import {youtubeId,youtubeURL} from './youtube.mjs';
+import {cleanupDeletedVideo,contentChange,manageLibrary,mountChoices} from './video-library.mjs';
 import {importRoster} from './roster.mjs';
 
 export const extraSchema = `
@@ -81,10 +82,18 @@ function segmentStatements(db,videoId,rows) {
 async function serveMedia(req,env,user,id) {
   const file=await one(env.DB,'SELECT * FROM media_files WHERE id=?',id);
   if(!file) fail(404,'找不到檔案');
-  const course=await courseAccess(env.DB,user,file.course_id);
-  if(user.role!=='admin' && !(user.role==='teacher' && user.id===course.teacher_id)) {
-    const allowed=file.kind==='short' ? await one(env.DB,"SELECT 1 FROM shorts WHERE course_id=? AND url=? AND status='published'",course.id,mediaPrefix+id) : await one(env.DB,"SELECT 1 FROM videos v LEFT JOIN video_jobs j ON j.id=v.id WHERE v.course_id=? AND v.url=? AND (j.id IS NULL OR j.status='completed')",course.id,mediaPrefix+id);
-    if(!allowed) fail(403,'教材尚未發布');
+  const home=await readCourse(env.DB,file.course_id);
+  if(!canManageCourse(home,user)){
+    if(file.kind==='short'){
+      const course=await courseAccess(env.DB,user,file.course_id);
+      if(!await one(env.DB,"SELECT 1 FROM shorts WHERE course_id=? AND url=? AND status='published'",course.id,mediaPrefix+id))fail(403,'短影片尚未發布。');
+    }else{
+      const linked=await all(env.DB,`SELECT DISTINCT c.* FROM courses c JOIN course_video_scope m ON m.course_id=c.id
+        JOIN videos v ON v.id=m.video_id LEFT JOIN video_jobs j ON j.id=v.id
+        WHERE v.url=? AND (j.id IS NULL OR j.status='completed')`,mediaPrefix+id);
+      const allowed=await Promise.all(linked.map(c=>canReadCourse(env.DB,c,user)));
+      if(!allowed.some(Boolean))fail(403,'沒有這支影片的存取權。');
+    }
   }
   const headers=new Headers({'Content-Type':file.mime,'Accept-Ranges':'bytes','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
   const range=req.headers.get('Range');
@@ -120,13 +129,14 @@ async function upload(req,env,user,params) {
 }
 async function courseDetail(db,user,id) {
   const course=await courseAccess(db,user,id,true);
-  const [videos,students,shorts,topics]=await Promise.all([
-    all(db,'SELECT v.*, (SELECT count(*) FROM segments s WHERE s.video_id=v.id) AS segment_count, EXISTS(SELECT 1 FROM video_jobs j WHERE j.id=v.id) AS batch_managed FROM videos v WHERE v.course_id=? ORDER BY v.rowid DESC',id),
+  const [videos,students,shorts,topics,mountable]=await Promise.all([
+    all(db,'SELECT v.*, v.course_id<>m.course_id AS mounted, c.title AS source_course, (SELECT count(*) FROM segments s WHERE s.video_id=v.id) AS segment_count, EXISTS(SELECT 1 FROM video_jobs j WHERE j.id=v.id) AS batch_managed, (SELECT count(*) FROM video_mounts WHERE video_id=v.id) AS mount_count FROM course_video_scope m JOIN videos v ON v.id=m.video_id JOIN courses c ON c.id=v.course_id WHERE m.course_id=? ORDER BY v.rowid DESC',id),
     all(db,'SELECT u.id,u.email,u.name FROM enrollments e JOIN users u ON u.id=e.user_id WHERE e.course_id=? ORDER BY u.name',id),
     all(db,'SELECT * FROM shorts WHERE course_id=? ORDER BY rowid DESC',id),
-    all(db,'SELECT question, COUNT(*) AS count FROM questions WHERE course_id=? GROUP BY question ORDER BY count DESC,MAX(created_at) DESC LIMIT 15',id)
+    all(db,'SELECT question, COUNT(*) AS count FROM questions WHERE course_id=? GROUP BY question ORDER BY count DESC,MAX(created_at) DESC LIMIT 15',id),
+    mountChoices(db,user,course)
   ]);
-  return json({course,videos,students,shorts,topics});
+  return json({course,videos,students,shorts,topics,mountable});
 }
 async function createScript(db,env,courseId,question) {
   if(!await one(db,'SELECT id FROM questions WHERE course_id=? AND question=?',courseId,question)) fail(400,'請從實際提問選擇主題');
@@ -207,7 +217,7 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
       if(data.confirmation!==course.title)fail(400,'請輸入完整課程名稱以確認。');
       const result=await run(db,"DELETE FROM courses WHERE id=? AND title=? AND (?='admin' OR teacher_id=?)",course.id,course.title,user.role,user.id);
       if(!result.meta.changes)fail(409,'課程內容已變更，請重新整理。');
-      const cleanup=cleanupCourseMedia(env,course.id);
+      const cleanup=cleanupDeletedVideo(env,course.id);
       if(ctx?.waitUntil)ctx.waitUntil(cleanup);else await cleanup;
       return json({ok:true});
     }
@@ -245,15 +255,23 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
       return json({matched:students.length,missing});
     }
     if(!get&&route==='unenroll') {await run(db,"DELETE FROM enrollments WHERE course_id=? AND user_id=? AND EXISTS(SELECT 1 FROM courses WHERE id=? AND (?='admin' OR teacher_id=?))",course.id,data.user_id||'',course.id,user.role,user.id); return json({ok:true});}
+    if(!get&&['mount-video','detach-video','delete-video'].includes(route))return json(await manageLibrary(env,user,course,route,data,ctx));
+    if(!get&&route==='clear-faq'){
+      await db.batch([
+        stmt(db,'INSERT INTO course_content_version VALUES(?,1) ON CONFLICT(course_id) DO UPDATE SET revision=revision+1',course.id),
+        stmt(db,'DELETE FROM faq_cache WHERE course_id=?',course.id)
+      ]);
+      return json({ok:true});
+    }
     if(!get&&route==='video') {
       const id=uid(),title=str(data.title,180,'影片標題'),url=await videoURL(db,course.id,data.url,'lesson');
       const sourceId=youtubeId(url);
       if(sourceId){
-        const videos=await all(db,'SELECT url,youtube_id FROM videos WHERE course_id=?',course.id);
+        const videos=await all(db,'SELECT v.url,v.youtube_id FROM course_video_scope m JOIN videos v ON v.id=m.video_id WHERE m.course_id=?',course.id);
         if(videos.some(row=>(row.youtube_id||youtubeId(row.url))===sourceId))fail(409,'課程已有相同 YouTube 影片。');
       }
       const rows=data.captions?parseCaptions(data.captions):[];
-      await db.batch([stmt(db,'INSERT INTO videos(id,course_id,title,url,youtube_id) VALUES(?,?,?,?,?)',id,course.id,title,sourceId?youtubeURL(sourceId):url,sourceId),...segmentStatements(db,id,rows)]);
+      await db.batch([stmt(db,'INSERT INTO videos(id,course_id,title,url,youtube_id) VALUES(?,?,?,?,?)',id,course.id,title,sourceId?youtubeURL(sourceId):url,sourceId),...segmentStatements(db,id,rows),...contentChange(db,id)]);
       return json({id,segments:rows.length},201);
     }
     if(!get&&(route==='captions'||route==='transcribe')) {
@@ -271,7 +289,7 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
         try {rows=await transcribeMedia(env,await blob.arrayBuffer(),file.mime);} catch {fail(502,'轉錄未完成，請確認模型設定或改用字幕檔。');}
         if(!Array.isArray(rows)||!rows.length||rows.length>3000||rows.some(s=>!Number.isFinite(s.start)||s.start<0||!Number.isFinite(s.end)||s.end<=s.start||!s.text?.trim())) fail(422,'未取得有效的逐字稿');
       }
-      await db.batch([stmt(db,'DELETE FROM segments WHERE video_id=?',video.id),...segmentStatements(db,video.id,rows)]);
+      await db.batch([stmt(db,'DELETE FROM segments WHERE video_id=?',video.id),...segmentStatements(db,video.id,rows),...contentChange(db,video.id)]);
       return json({segments:rows.length});
     }
     if(!get&&route==='script') return await createScript(db,env,course.id,str(data.question,500,'問題'));

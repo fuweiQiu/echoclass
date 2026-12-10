@@ -730,3 +730,8 @@ a.tile:hover {
     max-width: 7em;
   }
 }
+
+.talk-controls {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;margin:.75rem 0}
+.talk-controls select {min-width:0;flex:1 1 12rem}
+.talk-controls button {flex:0 0 auto}
+#questions [hidden] {display:none!important}

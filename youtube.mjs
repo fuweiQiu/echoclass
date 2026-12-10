@@ -86,3 +86,18 @@ export async function authorizedCaptions(env,id){
   return caption.text();
 }
 
+export async function hideOwnedVideo(env,id){
+  if(!/^[a-zA-Z0-9_-]{11}$/.test(id))throw Error('Invalid YouTube video ID');
+  const authorization='Bearer '+await accessToken(env);
+  const base='https://www.googleapis.com/youtube/v3/videos?part=status';
+  const existing=await fetch(base+'&id='+encodeURIComponent(id),{headers:{authorization},signal:AbortSignal.timeout(12000)});
+  if(!existing.ok)throw Error('Could not read YouTube privacy');
+  const status=(await existing.json()).items?.[0]?.status;
+  if(!status||status.privacyStatus==='private')return;
+  const fields=Object.fromEntries(['embeddable','license','publicStatsViewable','selfDeclaredMadeForKids','containsSyntheticMedia']
+    .filter(k=>typeof status[k]!=='undefined').map(k=>[k,status[k]]));
+  const updated=await fetch(base,{method:'PUT',headers:{authorization,'content-type':'application/json'},
+    body:JSON.stringify({id,status:{...fields,privacyStatus:'private'}}),signal:AbortSignal.timeout(12000)});
+  if(!updated.ok)throw Error('Could not set YouTube video to private');
+}
+

@@ -10,7 +10,7 @@ const secretPath='.local/admin-setup-code.txt';
 if(!fs.existsSync(secretPath))fs.writeFileSync(secretPath,crypto.randomBytes(32).toString('base64url'),{mode:0o600});
 const hash=crypto.createHash('sha256').update(fs.readFileSync(secretPath,'utf8').trim()).digest('hex');
 const assets={};
-for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8','student.js':'text/javascript; charset=utf-8','teacher-ui.js':'text/javascript; charset=utf-8','styles.css':'text/css; charset=utf-8','demo.mp4':'video/mp4','icon-192.png':'image/png','icon-512.png':'image/png','browser-transcribe.js':'text/javascript; charset=utf-8','video-workbench.js':'text/javascript; charset=utf-8'})){
+for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8','student.js':'text/javascript; charset=utf-8','teacher-ui.js':'text/javascript; charset=utf-8','styles.css':'text/css; charset=utf-8','demo.mp4':'video/mp4','icon-192.png':'image/png','icon-512.png':'image/png','browser-transcribe.js':'text/javascript; charset=utf-8','video-workbench.js':'text/javascript; charset=utf-8','learning-ui.js':'text/javascript; charset=utf-8'})){
  if(name==='browser-transcribe.js'&&!fs.existsSync(name))continue;
  const binary=type.startsWith('video/')||type.startsWith('image/');
  let data=fs.readFileSync(name,binary?'base64':'utf8');
@@ -30,7 +30,7 @@ fs.writeFileSync('generated.mjs','export const assets='+JSON.stringify(assets)+'
 const schema=[baseSchema,extraSchema,lineSchema].join('\n').split(';').map(s=>s.trim()).filter(Boolean).join(';\n--> statement-breakpoint\n')+';\n';
 fs.mkdirSync('drizzle/meta',{recursive:true});
 fs.writeFileSync('drizzle/0000_classroom.sql',schema);
-fs.writeFileSync('drizzle/meta/_journal.json',JSON.stringify({version:'7',dialect:'sqlite',entries:[{idx:0,version:'6',when:1796803200000,tag:'0000_classroom',breakpoints:true},{idx:1,version:'6',when:1796860800000,tag:'0001_accounts',breakpoints:true},{idx:2,version:'6',when:1796864400000,tag:'0002_course_lifecycle',breakpoints:true},{idx:3,version:'6',when:1796868000000,tag:'0003_video_batches',breakpoints:true}]}));
+fs.writeFileSync('drizzle/meta/_journal.json',JSON.stringify({version:'7',dialect:'sqlite',entries:[{idx:0,version:'6',when:1796803200000,tag:'0000_classroom',breakpoints:true},{idx:1,version:'6',when:1796860800000,tag:'0001_accounts',breakpoints:true},{idx:2,version:'6',when:1796864400000,tag:'0002_course_lifecycle',breakpoints:true},{idx:3,version:'6',when:1796868000000,tag:'0003_video_batches',breakpoints:true},{idx:4,version:'6',when:1796871600000,tag:'0004_learning',breakpoints:true}]}));
 fs.mkdirSync('dist/.openai',{recursive:true});
 fs.copyFileSync('.openai/hosting.json','dist/.openai/hosting.json');
 await build({entryPoints:['worker.mjs'],bundle:true,format:'esm',platform:'browser',outfile:'dist/server/index.js'});

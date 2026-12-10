@@ -313,7 +313,7 @@
       ) +
       "</div>";
   }
-  function player(url, start = 0, autoplay = false) {
+  function player(url, start = 0, autoplay = false, tracked = false) {
     const src = safeUrl(url);
     if (!src) return '<p class="notice">這支影片尚未提供播放來源。</p>';
     const id = yt(src);
@@ -325,6 +325,7 @@
         Math.floor(start) +
         "&amp;autoplay=" +
         (autoplay ? 1 : 0) +
+        (tracked ? '&amp;enablejsapi=1&amp;origin=' + encodeURIComponent(location.origin) : '') +
         '"></iframe>'
       );
     return (
@@ -333,223 +334,82 @@
       '"></video>'
     );
   }
-  function coursePage(root) {
-    const d = state.data,
-      course = state.course,
-      registration = !!state.user;
+  let stopPlayback,stopChat;
+  async function coursePage(root) {
+    const d=state.data, course=state.course;
+    const signedIn=!!state.user&&!state.user.demo;
+    const tracked=signedIn&&state.user.role==="student";
+    const {mountChat,trackPlayback}=await import("/learning-ui.js");
+    if(!root.isConnected||d!==state.data)return;
     root.innerHTML =
-      '<a class="backlink" href="#home">' +
-      ic("back") +
-      "返回我的教室</a>" +
-      heading(course.title, course.description) +
-      '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><button id="complete" class="smallbutton" hidden></button></div><div id="progressAlert" role="status" hidden></div></section><section class="panel" id="questions"><h2>' +
-      ic("chat") +
-      ' 課程問答</h2><p class="hint">用自己的話提問。點選回答附上的時間，即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div><form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" maxlength="300" placeholder="例如：這堂課怎麼解釋主鍵？" required></textarea></label><button class="btn">' +
-      ic("send") +
-      '送出</button></form><div id="askStatus" role="status" hidden></div></section></div><div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">' +
-      d.videos.length +
-      ' 部</span></div><div id="lessonList" class="lessonlist"></div>' +
-      (registration
-        ? '<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>'
-        : '<p class="hint"><a href="#login">登入</a>可儲存學習進度。</p>') +
+      '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
+      '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
+      '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
+      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="例如：這堂課怎麼解釋主鍵？" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
+      '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
+      (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
+       (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
       '</section><section class="panel shorts"><h2>複習短片</h2><div id="shorts"></div></section></div></div>';
-    function drawList() {
-      const list = document.querySelector("#lessonList");
-      list.innerHTML =
-        d.videos
-          .map(
-            (v, i) =>
-              '<button data-i="' +
-              i +
-              '" class="' +
-              (same(state.video?.id, v.id) ? "active" : "") +
-              '">' +
-              ic("play") +
-              "<span>" +
-              e(v.title) +
-              "</span>" +
-              (d.progress.some((x) => same(x, v.id)) ? ic("check") : "") +
-              "</button>",
-          )
-          .join("") || '<p class="hint">目前沒有課程影片。</p>';
-      list
-        .querySelectorAll("button")
-        .forEach(
-          (b) => (b.onclick = () => choose(d.videos[Number(b.dataset.i)])),
-        );
-      const t = document.querySelector("#progressText");
-      if (t) {
-        const count = d.videos.filter((v) =>
-          d.progress.some((x) => same(x, v.id)),
-        ).length;
-        t.textContent = "已完成 " + count + " / " + d.videos.length + " 部";
-        document.querySelector("#progressBar").style.width =
-          (count / Math.max(1, d.videos.length)) * 100 + "%";
+    const area=root.querySelector("#player");
+    let chosen;
+    function drawList(){
+      const list=root.querySelector("#lessonList");
+      list.innerHTML=d.videos.map((v,i)=>
+        '<button type="button" data-i="'+i+'" class="'+(same(chosen?.id,v.id)?"active":"")+'">'+ic("play")+
+        '<span>'+e(v.title)+'</span>'+(d.progress.includes(v.id)?ic("check"):"")+'</button>'
+      ).join("")||'<p class="hint">目前沒有課程影片。</p>';
+      list.querySelectorAll("button").forEach(b=>{b.onclick=()=>choose(d.videos[Number(b.dataset.i)]);});
+      const label=root.querySelector("#progressText");
+      if(label){
+        label.textContent="已完成 "+d.progress.length+" / "+d.videos.length+" 部";
+        root.querySelector("#progressBar").style.width=(d.progress.length/Math.max(1,d.videos.length)*100)+"%";
+      }
+      if(chosen&&tracked){
+        const stored=d.watch[chosen.id];
+        const watched=root.querySelector("#watchStatus");
+        watched.textContent=d.progress.includes(chosen.id)?"已完成":stored?.percent?"已觀看 "+Math.min(79,Math.floor(stored.percent))+"%":"觀看達 80% 即記為完成";
       }
     }
-    function choose(v, start = 0, autoplay = false) {
-      state.video = v;
-      const area = document.querySelector("#player"),
-        complete = document.querySelector("#complete");
-      document.querySelector("#vidtitle").textContent =
-        v?.title || "尚未加入影片";
-      complete.hidden = !v || !registration;
-      if (!v) {
-        area.innerHTML = "";
-        drawList();
-        return;
+    function choose(video,start,auto=false){
+      stopPlayback?.();stopPlayback=null;chosen=video;
+      root.querySelector("#vidtitle").textContent=video?.title||"尚未加入影片";
+      if(!video){area.replaceChildren();drawList();return;}
+      const resume=start===undefined&&tracked&&!d.progress.includes(video.id)?d.watch[video.id]?.position||0:0;
+      const seek=start??resume;
+      area.innerHTML=player(video.url,seek,auto,tracked);
+      const native=area.querySelector("video");
+      if(native){
+        native.addEventListener("loadedmetadata",()=>{
+          native.currentTime=Math.min(seek,Number.isFinite(native.duration)?native.duration:seek);
+          if(auto)native.play().catch(()=>{});
+        },{once:true});
       }
-      area.innerHTML = player(v.url, start, autoplay);
-      const native = area.querySelector("video");
-      if (native) {
-        native.addEventListener(
-          "loadedmetadata",
-          () => {
-            native.currentTime = Math.min(
-              start,
-              Number.isFinite(native.duration) ? native.duration : start,
-            );
-            if (autoplay) native.play().catch(() => {});
-          },
-          { once: true },
-        );
-        native.onended = () => {
-          if (registration && !d.progress.some((x) => same(x, v.id))) mark(v);
-        };
-      }
-      updateComplete(v);
+      const alert=root.querySelector("#progressAlert");
+      alert.hidden=true;
+      if(resume>=1)tell(alert,"已回到上次觀看位置 "+time(resume)+"。");
+      if(tracked)stopPlayback=trackPlayback(area,course.id,video.id,outcome=>{
+        d.watch[video.id]={position:outcome.position,percent:outcome.percent};
+        const justCompleted=outcome.completed&&!d.progress.includes(video.id);
+        if(justCompleted)d.progress.push(video.id);
+        if(root.isConnected){
+          if(justCompleted)drawList();
+          else if(chosen?.id===video.id)root.querySelector("#watchStatus").textContent=outcome.completed?"已完成":"已觀看 "+Math.min(79,Math.floor(outcome.percent||0))+"%";
+        }
+      },message=>{if(root.isConnected&&chosen?.id===video.id)tell(alert,message,true);});
       drawList();
     }
-    function updateComplete(v) {
-      const done = d.progress.some((x) => same(x, v.id));
-      const btn = document.querySelector("#complete");
-      btn.innerHTML = ic("check") + (done ? "已看完" : "標記已看完");
-      btn.disabled = done;
-      btn.onclick = () => mark(v);
-    }
-    async function mark(v) {
-      const btn = document.querySelector("#complete");
-      btn.disabled = true;
-      try {
-        await api("/api/progress", { video_id: v.id });
-        if (state.data !== d || !root.isConnected) return;
-        if (!d.progress.some((x) => same(x, v.id))) d.progress.push(v.id);
-        drawList();
-        updateComplete(state.video);
-      } catch (err) {
-        if (!root.isConnected) return;
-        tell(document.querySelector("#progressAlert"), err.message, true);
-        updateComplete(state.video);
-      }
-    }
-    function drawChat() {
-      const chat = root.querySelector("#chat");
-      chat.innerHTML = state.exchanges
-        .map(
-          (x, i) =>
-            '<article class="exchange"><h3>' +
-            e(x.question) +
-            "</h3><p>" +
-            e(x.answer) +
-            '</p><div class="refs">' +
-            (Array.isArray(x.sources) ? x.sources : [])
-              .map(
-                (s, j) =>
-                  '<button type="button" class="ref" data-i="' +
-                  i +
-                  '" data-j="' +
-                  j +
-                  '">' +
-                  ic("clock") +
-                  " <strong>" +
-                  time(s.start) +
-                  "–" +
-                  time(s.end) +
-                  "</strong>　" +
-                  e(s.title || "參考片段") +
-                  "</button>",
-              )
-              .join("") +
-            "</div></article>",
-        )
-        .join("");
-      chat.querySelectorAll(".ref").forEach(
-        (b) =>
-          (b.onclick = () => {
-            const s =
-                state.exchanges[Number(b.dataset.i)].sources[
-                  Number(b.dataset.j)
-                ],
-              v = d.videos.find((x) => same(x.id, s.video_id));
-            if (!v) {
-              tell(
-                root.querySelector("#askStatus"),
-                "這段引用的來源影片已下架。",
-                true,
-              );
-              return;
-            }
-            choose(v, Math.max(0, Number(s.start) || 0), true);
-            root
-              .querySelector("#player")
-              .scrollIntoView({ behavior: "smooth", block: "center" });
-          }),
-      );
-    }
-    const initial =
-      destination && same(destination.course, course.id) ? destination : null;
-    choose(
-      d.videos.find((v) => initial && same(v.id, initial.video)) || d.videos[0],
-      initial?.time || 0,
-    );
-    if (initial) destination = null;
-    drawChat();
-    root.querySelector("#shorts").innerHTML = d.shorts.length
-      ? d.shorts
-          .map(
-            (v) =>
-              "<article><h3>" +
-              e(v.title) +
-              "</h3>" +
-              player(v.url) +
-              "</article>",
-          )
-          .join("")
-      : '<p class="hint">教師發布的複習短片會顯示在這裡。</p>';
-    const form = root.querySelector("#ask");
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      const q = form.question.value.trim();
-      if (!q || form.querySelector("button").disabled) return;
-      form.querySelector("button").disabled = true;
-      const status = root.querySelector("#askStatus");
-      tell(status, "正在查找課程片段…");
-      try {
-        const res = await api("/api/ask", {
-          course_id: course.id,
-          question: q,
-        });
-        if (state.data !== d || !root.isConnected) return;
-        const item = {
-          question: q,
-          answer: res.answer,
-          sources: res.sources || [],
-        };
-        state.exchanges.push(item);
-        if (!registration)
-          state.sessionHistory.push({ ...item, course_id: course.id });
-        form.reset();
-        drawChat();
-        status.hidden = true;
-        root
-          .querySelector("#chat article:last-child")
-          ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } catch (err) {
-        tell(status, err.message, true);
-      } finally {
-        form.querySelector("button").disabled = false;
-      }
-    };
+    const initial=destination&&same(destination.course,course.id)?destination:null;
+    choose(d.videos.find(v=>initial&&same(v.id,initial.video))||d.videos[0],initial?.time);
+    if(initial)destination=null;
+    stopChat=mountChat(root,{course:course.id,signedIn,api,onSource(source){
+      const video=d.videos.find(v=>same(v.id,source.video_id));
+      if(!video){tell(root.querySelector("#askStatus"),"這段引用的來源影片已下架。",true);return;}
+      choose(video,Math.max(0,Number(source.start)||0),true);
+      area.scrollIntoView({behavior:"smooth",block:"center"});
+    }});
+    root.querySelector("#shorts").innerHTML=d.shorts.length?
+      d.shorts.map(v=>"<article><h3>"+e(v.title)+"</h3>"+player(v.url)+"</article>").join(""):
+      '<p class="hint">教師發布的複習短片會顯示在這裡。</p>';
   }
   async function course(root, id, token) {
     const [list, d] = await Promise.all([
@@ -570,13 +430,8 @@
       progress: d.progress || [],
       shorts: d.shorts || [],
     };
-    state.exchanges = [
-      ...(d.history || []),
-      ...(!state.user
-        ? state.sessionHistory.filter((x) => same(x.course_id, id))
-        : []),
-    ];
-    coursePage(root);
+    state.data.watch=d.watch||{};
+    await coursePage(root);
   }
   async function syncIdentity() {
     const me = await api("/api/me");
@@ -796,6 +651,7 @@
       };
   }
   async function render() {
+    stopPlayback?.();stopPlayback=null;stopChat?.();stopChat=null;
     const token = ++generation;
     let { page, id } = route();
     if (state.user?.mustChangePassword) page = "profile";

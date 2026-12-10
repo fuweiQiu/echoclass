@@ -102,19 +102,45 @@ window.renderManage=async function renderManage(container,user){
   async function lessons(){
     const workbench=h('div',undefined,'ce-rows');
     body.append(workbench);
-    const untracked=detail.videos.filter(video=>!video.batch_managed);
-    if(untracked.length){
-      const rows=untracked.map(video=>{
-        const sub=files('選擇字幕檔','.srt,.vtt,text/vtt');
-        return row(h('strong',video.title),note(video.segment_count?'可供問答 · '+video.segment_count+' 個片段':'等待字幕'),
-          toggle('補充既有影片的字幕',form([sub.wrap],'匯入字幕',async()=>{
-            if(!sub.el.files[0])throw Error('請選擇字幕檔。');
-            const result=await call('captions',{course_id:courseId,video_id:video.id,captions:await readCaptions(sub.el.files[0])});
-            await next('已建立 '+result.segments+' 個可搜尋片段。');
-          })));
+    const options=detail.mountable||[];
+    if(options.length){
+      const choice=select('其他可管理課程的影片',options.map(v=>[v.id,v.course_title+' · '+v.title]));
+      body.append(card('掛載既有影片',note('掛載後共用原影片與索引。來源課程和本課程的修課權限各自生效。'),
+        form([choice.wrap],'掛載到這門課',async()=>{
+          await call('mount-video',{course_id:courseId,video_id:choice.el.value});
+          await next('影片已掛載。');
+        })));
+    }else body.append(card('掛載既有影片',note('其他可管理課程目前沒有尚未掛載的已就緒影片。')));
+    const rows=detail.videos.map(video=>{
+      const detailText=video.mounted?'來源課程：'+video.source_course:
+        (video.mount_count?'已有 '+video.mount_count+' 門課程掛載':'本課程影片');
+      if(video.mounted)return row(h('strong',video.title),note(detailText),btn('解除掛載',async()=>{
+        if(!confirm('確定從這門課解除「'+video.title+'」？原始影片會保留。'))return;
+        await call('detach-video',{course_id:courseId,video_id:video.id});
+        await next('已從本課程解除掛載。');
+      },true));
+      const confirmation=input('輸入完整影片名稱以確認');
+      const remove=form([confirmation.wrap],'永久刪除影片',async()=>{
+        if(confirmation.el.value!==video.title)throw Error('輸入的影片名稱不符。');
+        if(!confirm('確定永久刪除「'+video.title+'」？所有掛載、字幕索引和觀看進度亦會移除。'))return;
+        await call('delete-video',{course_id:courseId,video_id:video.id,confirmation:confirmation.el.value});
+        await next('影片與關聯資料已刪除。');
       });
-      body.append(card('先前加入的教材',...rows));
-    }
+      const legacy=[];
+      if(!video.batch_managed){
+        const sub=files('選擇字幕檔','.srt,.vtt,text/vtt');
+        legacy.push(toggle('補充既有影片的字幕',form([sub.wrap],'匯入字幕',async()=>{
+          if(!sub.el.files[0])throw Error('請選擇字幕檔。');
+          const result=await call('captions',{course_id:courseId,video_id:video.id,captions:await readCaptions(sub.el.files[0])});
+          await next('已建立 '+result.segments+' 個可搜尋片段。');
+        })));
+      }
+      return row(h('strong',video.title),note(detailText+' · '+video.segment_count+' 個索引片段'),
+        ...legacy,toggle('刪除影片',note('此動作會影響所有掛載課程。'),remove));
+    });
+    body.append(card('課程影片管理',...(rows.length?rows:[note('目前沒有影片。')]),btn('清除本課程問答快取',async()=>{
+      await call('clear-faq',{course_id:courseId});message('問答快取已清除。');
+    },true)));
     const {renderVideoWorkbench}=await import('/video-workbench.js');
     if(workbench.isConnected)await renderVideoWorkbench(workbench,courseId);
   }
