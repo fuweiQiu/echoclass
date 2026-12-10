@@ -1,13 +1,7 @@
 import { answer,line } from './ai.mjs';
 import { manage } from './teacher.mjs';
-import { assets,demoSegments,bootstrapHash } from './generated.mjs';
-const json=(v,status=200,headers={})=>Response.json(v,{status,headers:{'Cache-Control':'no-store',...headers}});
-const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
-const digest=async s=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
-async function passwordHash(password,salt){
- const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
- return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:100000,salt:new TextEncoder().encode(salt)},key,256));
-}
+import { assets,demoSegments } from './generated.mjs';
+import { accountAPI, json, resetEnabled, resolveSession } from './accounts.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -23,7 +17,7 @@ async function canRead(db,id,user){
  return !!await first(db,'SELECT id FROM courses WHERE id=? AND (?=\'admin\' OR teacher_id=? OR (published=1 AND EXISTS(SELECT 1 FROM enrollments WHERE course_id=courses.id AND user_id=?)))',id,user.role,user.id,user.id);
 }
 function serveAsset(path,request){
- const asset=assets[path==='/'?'/index.html':path]; if(!asset)return null;
+ const asset=assets[path==='/'||path==='/admin'||path==='/admin/'?'/index.html':path]; if(!asset)return null;
  let data=asset.binary?Uint8Array.from(atob(asset.data),c=>c.charCodeAt(0)):asset.data;
  const headers={'Content-Type':asset.type,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin'};
  if(asset.type==='video/mp4'){
@@ -38,39 +32,16 @@ function serveAsset(path,request){
 async function application(req,env){
  const url=new URL(req.url),p=url.pathname,db=env.DB;
  if(!p.startsWith('/api/'))return serveAsset(p,req)||new Response('找不到頁面',{status:404});
- if(req.method==='POST'&&req.headers.get('Origin')&&req.headers.get('Origin')!==url.origin)return json({error:'來源不符'},403);
- if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
- const cookie=/\becho_session=([a-f\d-]+)/.exec(req.headers.get('Cookie')||'')?.[1];
- const session=cookie?await digest(cookie):'';
- const user=session?await first(db,'SELECT u.id,u.email,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.expires>? AND u.disabled=0',session,Date.now()):null;
- if(p==='/api/me')return json({user,lineEnabled:!!(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN)});
+ if(!['GET','HEAD'].includes(req.method)&&req.headers.get('Origin')&&req.headers.get('Origin')!==url.origin)return json({error:'來源不符'},403);
+ const {session,user:identity}=await resolveSession(req,db);
+ if(p==='/api/me')return json({user:identity,lineEnabled:!identity?.demo&&!!(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN),resetEnabled:resetEnabled(env)});
+ const account=await accountAPI(req,env,p,identity,session);
+ if(account)return account;
+ if(identity?.demo&&(p.startsWith('/api/manage/')||p.startsWith('/api/line')))return json({error:'展示帳號只能操作公開示範課。'},403);
+ const user=identity?.demo?null:identity;
  if(p.startsWith('/api/line'))return line(req,env,user,p);
  if(p.startsWith('/api/manage/'))return manage(req,env,user,p);
- if(['/api/login','/api/register','/api/bootstrap'].includes(p)&&req.method==='POST'){
-  const {email:raw,password,name,token}=await req.json();
-  const email=String(raw||'').trim().toLowerCase();
-  if(!/^\S+@\S+\.\S+$/.test(email)||email.length>200||typeof password!=='string'||password.length<8||password.length>160)return json({error:'請輸入 Email 與 8 至 160 字元密碼'},400);
-  const bucket=await digest((req.headers.get('cf-connecting-ip')||'local')+'|'+email),now=Date.now();
-  const rate=await first(db,'INSERT INTO auth_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN expires<? THEN 1 ELSE attempts+1 END, expires=CASE WHEN expires<? THEN excluded.expires ELSE expires END RETURNING attempts',bucket,now+900000,now,now);
-  if(rate.attempts>15)return json({error:'嘗試過於頻繁，請稍後再試'},429);
-  let id;
-  if(p==='/api/login'){
-   const row=await first(db,'SELECT * FROM users WHERE email=? AND disabled=0',email);
-   const [salt,hash]=(row?.password||'none:none').split(':');
-   if(await passwordHash(password,salt)!==hash||!row)return json({error:'帳號或密碼錯誤'},401);
-   id=row.id;
-  }else{
-   const admin=p==='/api/bootstrap';
-   if(admin&&(await digest(String(token||''))!==(env.BOOTSTRAP_HASH||bootstrapHash)))return json({error:'設定碼無效'},403);
-   if(!String(name||'').trim()||String(name).length>80)return json({error:'請填寫名稱（最多 80 字）'},400);
-   const salt=crypto.randomUUID();id=crypto.randomUUID();
-   const result=await run(db,"INSERT OR IGNORE INTO users(id,email,name,role,password) SELECT ?,?,?,?,? WHERE ?=0 OR NOT EXISTS(SELECT 1 FROM users WHERE role='admin')",id,email,String(name).trim(),admin?'admin':'student',salt+':'+await passwordHash(password,salt),admin?1:0);
-   if(!result.meta.changes)return json({error:'帳號已存在或管理員已完成設定'},409);
-  }
-  const sid=crypto.randomUUID();await run(db,'INSERT INTO sessions VALUES(?,?,?)',await digest(sid),id,Date.now()+604800000);
-  return json({ok:true,user:await first(db,'SELECT id,email,name,role FROM users WHERE id=?',id)},200,{'Set-Cookie':'echo_session='+sid+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800'+(url.protocol==='https:'?'; Secure':'')});
- }
- if(p==='/api/logout'&&req.method==='POST'){await run(db,'DELETE FROM sessions WHERE id=?',session);return json({ok:true},200,{'Set-Cookie':'echo_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax'})}
+ if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
  if(p==='/api/courses')return json({courses:user?await all(db,"SELECT id,title,description FROM courses WHERE id='demo' OR teacher_id=? OR ?='admin' OR (published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?)) ORDER BY id='demo' DESC,title",user.id,user.role,user.id):[demo]});
  const body=req.method==='POST'?await req.json():{};
  let course=String(body.course_id||url.searchParams.get('id')||'');

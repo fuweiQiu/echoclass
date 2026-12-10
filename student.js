@@ -129,13 +129,14 @@
     box.className = bad ? "error" : "success";
     box.hidden = false;
   }
+  const isAdminPath = () => /^\/admin\/?$/.test(location.pathname);
   function route() {
     const [page, id] = location.hash.slice(1).split("/");
     let decoded = "";
     try {
       decoded = decodeURIComponent(id || "");
     } catch {}
-    return { page: page || "home", id: decoded };
+    return { page: page || (isAdminPath() ? state.user?.role === "admin" ? "manage" : "admin" : "home"), id: decoded };
   }
   function isStaff() {
     return ["teacher", "admin"].includes(
@@ -198,7 +199,8 @@
           await api("/api/logout", {});
           state.user = null;
           state.sessionHistory = [];
-          if (location.hash === "#home") render();
+          if (isAdminPath()) location.assign("/admin");
+          else if (location.hash === "#home") render();
           else location.hash = "home";
         } catch (err) {
           alert(err.message);
@@ -575,63 +577,138 @@
     ];
     coursePage(root);
   }
+  async function syncIdentity() {
+    const me = await api("/api/me");
+    state.user = me.user;
+    state.lineEnabled = me.lineEnabled;
+    state.resetEnabled = me.resetEnabled;
+  }
   function auth(root, page) {
-    const setup = page === "setup",
-      reg = page === "register",
-      newUser = reg || setup,
-      title = setup ? "建立管理員帳號" : reg ? "註冊學生帳號" : "登入回課";
-    root.innerHTML =
-      '<section class="auth panel">' +
-      heading(
-        title,
-        setup
-          ? "輸入部署者提供的初始化憑證。"
-          : reg
-            ? "完成註冊後，即可由教師加入修課名單。"
-            : "登入後可接續課程進度與提問紀錄。",
-      ) +
+    const setup = page === "setup", reg = page === "register", admin = page === "admin";
+    const newUser = reg || setup;
+    const title = admin ? "管理員登入" : setup ? "建立管理員帳號" : reg ? "註冊學生帳號" : "登入回課";
+    root.innerHTML = '<section class="auth panel">' +
+      heading(title, admin ? "此入口僅供管理員使用。" : setup ? "輸入部署者提供的初始化憑證。" : reg ? "完成註冊後，即可由教師加入修課名單。" : "") +
       '<form id="authform">' +
-      (setup
-        ? '<label>初始化憑證<input class="field" type="password" name="token" required autocomplete="off"></label>'
-        : "") +
-      (newUser
-        ? '<label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required></label>'
-        : "") +
-      '<label>電子郵件<input class="field" type="email" name="email" autocomplete="email" required></label><label>密碼<input class="field" name="password" type="password" ' +
-      (newUser
-        ? 'minlength="8" placeholder="至少 8 個字元" autocomplete="new-password"'
-        : 'autocomplete="current-password"') +
-      ' required></label><button class="btn">' +
-      (setup ? "建立管理員" : reg ? "建立帳號" : "登入") +
-      '</button></form><div role="status" id="authStatus" hidden></div><p class="hint">' +
-      (newUser
-        ? '<a href="#login">返回登入</a>'
-        : '第一次使用？ <a href="#register">註冊學生帳號</a>') +
-      "</p></section>";
+      (setup ? '<label>初始化憑證<input class="field" type="password" name="token" required autocomplete="off"></label>' : "") +
+      (newUser ? '<label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required></label>' : "") +
+      (!newUser && !admin ? '<label>登入身分<select class="field" name="role"><option value="student">學生</option><option value="teacher">教師</option></select></label>' : "") +
+      '<label>' + (newUser ? "電子郵件" : "電子郵件或展示帳號") +
+      '<input class="field" name="email" ' + (newUser ? 'type="email" autocomplete="email"' : 'type="text" autocomplete="username" autocapitalize="none" spellcheck="false"') + ' required maxlength="200"></label>' +
+      '<label>密碼<input class="field" name="password" type="password" maxlength="160" ' +
+      (newUser ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"') + ' required></label>' +
+      '<button class="btn">' + (setup ? "建立管理員" : reg ? "建立帳號" : "登入") + '</button></form>' +
+      '<div role="status" id="authStatus" hidden></div><p class="hint">' +
+      (newUser ? '<a href="' + (setup ? "/admin" : "/#login") + '">返回登入</a>' :
+        '<a href="#forgot">忘記密碼？</a>' + (admin ? ' · <a href="/#login">學生與教師登入</a>' : ' · <a href="/#register">註冊學生帳號</a> · <a href="/admin">管理員入口</a>')) +
+      '</p>' + (!newUser ? '<p class="hint">展示帳號 <code>' + (admin ? "admin" : "student") + '</code>，密碼 <code>1234</code>。</p>' : "") + '</section>';
     const form = root.querySelector("form");
-    form.onsubmit = async (ev) => {
-      ev.preventDefault();
-      const b = form.querySelector("button");
-      b.disabled = true;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      button.disabled = true;
       try {
         const input = Object.fromEntries(new FormData(form));
-        await api(
-          "/api/" + (setup ? "bootstrap" : reg ? "register" : "login"),
-          input,
-        );
+        const action = admin ? "admin/login" : setup ? "bootstrap" : reg ? "register" : "login";
+        await api("/api/" + action, input);
         if (!root.isConnected) return;
-        const me = await api("/api/me");
-        state.user = me.user;
-        state.lineEnabled = me.lineEnabled;
-        location.hash = state.user
-          ? openDestination() || (isStaff() ? "manage" : "home")
-          : "login";
+        await syncIdentity();
+        const next = openDestination() || (isStaff() ? "manage" : "home");
+        if (setup) location.assign("/admin#manage");
+        else location.hash = next;
       } catch (err) {
         tell(root.querySelector("#authStatus"), err.message, true);
-      } finally {
-        b.disabled = false;
-      }
+      } finally { button.disabled = false; }
     };
+  }
+  function forgot(root) {
+    root.innerHTML = '<section class="auth panel">' + heading("重設密碼", "驗證碼為六位數，寄出後 10 分鐘內有效。") +
+      (!state.resetEnabled ? '<p class="notice">這個網站尚未啟用驗證信寄送，請聯絡管理員。</p>' :
+      '<form id="resetRequest"><label>登入用的 Email<input class="field" name="email" type="email" autocomplete="email" required></label><button class="btn" type="submit">寄送驗證碼</button></form>' +
+      '<form id="resetConfirm" hidden><label>六位數驗證碼<input class="field" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>' +
+      '<label>新密碼<input class="field" type="password" name="password" minlength="8" maxlength="160" autocomplete="new-password" required></label>' +
+      '<button class="btn" type="submit">重設密碼</button></form>') +
+      '<div id="resetStatus" role="status" hidden></div><p><a href="' + (isAdminPath() ? "/admin" : "/#login") + '">返回登入</a></p></section>';
+    const request = root.querySelector("#resetRequest");
+    const confirm = root.querySelector("#resetConfirm");
+    const status = root.querySelector("#resetStatus");
+    if (!request) return;
+    let requestedEmail = "";
+    request.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = request.querySelector("button");
+      button.disabled = true;
+      const email = request.elements.email.value;
+      try {
+        await api("/api/password/request", {email});
+        requestedEmail = email;
+        confirm.hidden = false;
+        tell(status,"若此 Email 為可用帳號，請查看信箱。再次寄送請間隔至少一分鐘。");
+      } catch(err){ tell(status,err.message,true); }
+      finally {button.disabled=false;}
+    };
+    confirm.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = confirm.querySelector("button");
+      button.disabled = true;
+      try {
+        await api("/api/password/confirm", {email:requestedEmail,...Object.fromEntries(new FormData(confirm))});
+        confirm.hidden = true;
+        request.hidden = true;
+        tell(status,"密碼已重設，請使用新密碼登入。");
+      } catch(err){tell(status,err.message,true);}
+      finally {button.disabled=false;}
+    };
+  }
+  async function profile(root) {
+    const role = {student:"學生",teacher:"教師",admin:"管理員"}[state.user.role];
+    if(state.user.demo){
+      root.innerHTML = heading("我的帳號") + '<section class="panel"><h2>' + e(state.user.name) + '</h2><p>展示帳號使用固定資料。請用正式帳號編輯個人資料或變更密碼。</p></section>';
+      return;
+    }
+    const {user,hasAvatar} = await api("/api/account");
+    if (!root.isConnected) return;
+    root.innerHTML = heading("我的帳號") + '<section class="auth panel"><h2>' + role + '資料</h2>' +
+      '<form id="profileForm"><label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required value="' + e(user.name) + '"></label>' +
+      '<label>Email<input class="field" name="email" type="email" maxlength="200" autocomplete="email" required value="' + e(user.email) + '"></label>' +
+      '<label>目前密碼（更改 Email 或密碼時必填）<input class="field" name="currentPassword" type="password" maxlength="160" autocomplete="current-password"></label>' +
+      '<label>新密碼（留白沿用原密碼）<input class="field" name="newPassword" type="password" minlength="8" maxlength="160" autocomplete="new-password"></label>' +
+      '<button class="btn">儲存個人資料</button></form><p id="profileStatus" role="status" hidden></p></section>' +
+      '<section class="auth panel"><h2>我的頭像</h2>' +
+      '<img id="avatarPreview" alt="目前頭像" width="100" height="100" '+(hasAvatar?'src="/api/account/avatar"':'hidden')+'>' +
+      '<form id="avatarForm"><label>選擇圖片（PNG、JPEG、WebP，最多 1 MiB）<input class="field" name="avatar" type="file" accept="image/png,image/jpeg,image/webp" required></label><button class="btn">上傳頭像</button></form><p id="avatarStatus" role="status" hidden></p></section>';
+    const pForm=root.querySelector("#profileForm");
+    pForm.onsubmit=async event=>{
+      event.preventDefault();
+      const b=pForm.querySelector("button"),status=root.querySelector("#profileStatus");
+      b.disabled=true;
+      try{
+        const {user:updated}=await api("/api/account",Object.fromEntries(new FormData(pForm)));
+        state.user=updated;pForm.elements.currentPassword.value="";pForm.elements.newPassword.value="";
+        const name=document.querySelector(".accountname");if(name)name.textContent=updated.name;
+        tell(status,"個人資料已儲存。");
+      }catch(err){tell(status,err.message,true);}
+      finally{b.disabled=false;}
+    };
+    const aForm=root.querySelector("#avatarForm");
+    aForm.onsubmit=async event=>{
+      event.preventDefault();
+      const b=aForm.querySelector("button"),status=root.querySelector("#avatarStatus");
+      const file=aForm.elements.avatar.files[0];
+      if(!file)return;
+      if(file.size>1048576){tell(status,"頭像最大 1 MiB。",true);return;}
+      b.disabled=true;
+      try{
+        const response=await fetch("/api/account/avatar",{method:"POST",headers:{"Content-Type":file.type},body:file});
+        if(!response.ok)throw Error((await response.json()).error);
+        const preview=root.querySelector("#avatarPreview");preview.src="/api/account/avatar?v="+Date.now();preview.hidden=false;
+        aForm.reset();tell(status,"頭像已更新。");
+      }catch(err){tell(status,err.message,true);}
+      finally{b.disabled=false;}
+    };
+  }
+  function demoManage(root){
+    root.innerHTML=heading("系統管理展示") + '<section class="panel"><h2>展示管理員</h2><p>這裡使用示範資料。正式管理員登入後可管理帳號、課程、教材、公告及問題回報。</p><dl><dt>示範課程</dt><dd>資料庫入門：主鍵與外鍵</dd><dt>教材</dt><dd>1 部影片</dd><dt>公開展示帳號</dt><dd>學生與管理員</dd></dl><a class="btn" href="/?course=demo">查看示範課程</a></section>';
   }
   function line(root) {
     root.innerHTML =
@@ -726,6 +803,8 @@
       line: "LINE 助教",
       login: "登入",
       register: "註冊",
+      admin: "管理員登入",
+      forgot: "重設密碼",
       setup: "初始化",
       feedback: "公告與回報",
       profile: "我的帳號",
@@ -735,10 +814,12 @@
     root.innerHTML = '<p role="status">載入中…</p>';
     window.scrollTo(0, 0);
     try {
-      if (["login", "register", "setup"].includes(page)) auth(root, page);
+      if (["login", "register", "setup", "admin"].includes(page)) auth(root, page);
+      else if (page === "forgot") forgot(root);
       else if (page === "course") await course(root, id || "demo", token);
       else if (page === "line") line(root);
       else if (page === "feedback") await feedback(root, token);
+      else if (page === "manage" && state.user?.demo && state.user.role === "admin") demoManage(root);
       else if (page === "manage" && isStaff()) {
         root.innerHTML =
           heading(state.user.role === "admin" ? "系統管理" : "教學管理") +
@@ -746,21 +827,9 @@
         if (typeof window.renderManage !== "function")
           throw Error("教學管理介面未載入");
         await window.renderManage(root.querySelector("#manage"), state.user);
-      } else if (page === "profile" && state.user) {
-        root.innerHTML =
-          heading("我的帳號") +
-          '<div class="panel"><h2>' +
-          e(state.user.name) +
-          "</h2><p>" +
-          e(state.user.email) +
-          "</p><p>" +
-          e(
-            { student: "學生", teacher: "教師", admin: "管理員" }[
-              state.user.role
-            ] || state.user.role,
-          ) +
-          "</p></div>";
-      } else await home(root, token);
+      } else if (page === "profile" && state.user) await profile(root);
+      else if (page === "manage") auth(root, isAdminPath() ? "admin" : "login");
+      else await home(root, token);
     } catch (err) {
       if (token !== generation) return;
       root.innerHTML =
@@ -773,9 +842,7 @@
   addEventListener("hashchange", render);
   async function init() {
     try {
-      const m = await api("/api/me");
-      state.user = m.user;
-      state.lineEnabled = !!m.lineEnabled;
+      await syncIdentity();
     } catch {}
     if (destination && !location.hash) {
       const page = openDestination() || "login";
