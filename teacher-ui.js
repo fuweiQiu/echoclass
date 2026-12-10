@@ -99,40 +99,24 @@ window.renderManage=async function renderManage(container,user){
   function files(label,accept){const x=input(label,'file','',false);x.el.accept=accept;return x;}
   const mediaAccept='video/mp4,video/webm,audio/mpeg,audio/mp4,audio/webm,audio/wav';
   async function readCaptions(file){if(!file)return '';if(file.size>2000000)throw new Error('字幕檔上限為 2 MB');return file.text();}
-  function lessons(){
-    const title=input('教材名稱'),url=input('YouTube 或 HTTPS 影片網址','url','',false),file=files('或上傳影音檔（64 MB 以內）',mediaAccept);
-    const sub=files('匯入時間字幕（SRT、VTT）','.srt,.vtt,text/vtt');
-    const pasted=input('逐字稿（SRT 或 VTT，可編輯）','textarea','',false);
-    const progress=note('首次會下載約 40 MB 的模型及額外執行檔，適合 5 分鐘內的短片。');
-    progress.setAttribute('role','status');
-    const localTranscribe=btn('在裝置上轉錄',async()=>{
-      const clip=file.el.files[0];
-      if(!clip)throw new Error('請先選擇裝置上的影音檔。');
-      progress.textContent='正在載入語音辨識…';
-      try{
-        const {transcribeFile}=await import('/browser-transcribe.js');
-        pasted.el.value=await transcribeFile(clip,t=>{progress.textContent=t;});
-        progress.textContent='轉錄完成，可校對下方逐字稿後再新增教材。';
-      }catch(err){progress.textContent='轉錄未完成，可改用 SRT 或 VTT 字幕檔。';throw err;}
-    },true);
-    const rows=detail.videos.map(v=>{
-      const newSub=files('選擇新的字幕檔','.srt,.vtt,text/vtt');
-      const controls=form([newSub.wrap],'匯入字幕',async()=>{
-        if(!newSub.el.files[0])throw new Error('請選字幕檔');
-        const res=await call('captions',{course_id:courseId,video_id:v.id,captions:await readCaptions(newSub.el.files[0])});
-        await next('已建立 '+res.segments+' 個可搜尋片段。');
+  async function lessons(){
+    const workbench=h('div',undefined,'ce-rows');
+    body.append(workbench);
+    const untracked=detail.videos.filter(video=>!video.batch_managed);
+    if(untracked.length){
+      const rows=untracked.map(video=>{
+        const sub=files('選擇字幕檔','.srt,.vtt,text/vtt');
+        return row(h('strong',video.title),note(video.segment_count?'可供問答 · '+video.segment_count+' 個片段':'等待字幕'),
+          toggle('補充既有影片的字幕',form([sub.wrap],'匯入字幕',async()=>{
+            if(!sub.el.files[0])throw Error('請選擇字幕檔。');
+            const result=await call('captions',{course_id:courseId,video_id:video.id,captions:await readCaptions(sub.el.files[0])});
+            await next('已建立 '+result.segments+' 個可搜尋片段。');
+          })));
       });
-      const auto=v.url.startsWith('/api/manage/media/')?btn('自動轉錄',async()=>{
-        message('正在轉錄，請稍候。');const r=await call('transcribe',{course_id:courseId,video_id:v.id});await next('轉錄完成，共 '+r.segments+' 段。');
-      },true):null;
-      return row(h('strong',v.title),note(v.segment_count?'可供問答 · '+v.segment_count+' 個片段':'等待字幕或語音轉錄'),toggle('管理逐字稿',box(controls,auto)));
-    });
-    const add=form([title.wrap,url.wrap,file.wrap,sub.wrap,toggle('裝置轉錄或貼上逐字稿',box(progress,localTranscribe,pasted.wrap))],'新增教材',async()=>{
-      const f=file.el.files[0];if(!f&&!url.el.value)throw new Error('請提供影片網址或上傳檔案');
-      const captions=pasted.el.value.trim()||await readCaptions(sub.el.files[0]);const mediaUrl=f?await upload(f,'lesson'):url.el.value;
-      await call('video',{course_id:courseId,title:title.el.value,url:mediaUrl,captions});await next('教材已加入課程。');
-    });
-    body.append(card('課程教材',...(rows.length?rows:[note('尚未加入教材。')])),card('加入教材',add));
+      body.append(card('先前加入的教材',...rows));
+    }
+    const {renderVideoWorkbench}=await import('/video-workbench.js');
+    if(workbench.isConnected)await renderVideoWorkbench(workbench,courseId);
   }
   function roster(){
     const emails=input('學生 Email（可用換行或逗號分隔）','textarea');
@@ -248,7 +232,7 @@ window.renderManage=async function renderManage(container,user){
     if(mode==='全站管理'){const nodes=await administration();if(token===version)body.append(...nodes);return;}
     if(!courseId||mode==='新增'){body.append(courseEditor());return;}
     const d=await call('detail?course='+encodeURIComponent(courseId));if(token!==version)return;detail=d;
-    if(mode==='修課名單')roster();else if(mode==='教學短片')review();else if(mode==='課程設定')body.append(courseEditor(detail.course));else lessons();
+    if(mode==='修課名單')roster();else if(mode==='教學短片')review();else if(mode==='課程設定')body.append(courseEditor(detail.course));else await lessons();
   }
   try{await refresh();}catch(e){message(e.message,true);}
 };

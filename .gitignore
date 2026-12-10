@@ -6,3 +6,5 @@ dist/
 *.tar.gz
 
 generated.mjs
+
+__pycache__/

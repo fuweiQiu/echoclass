@@ -17,7 +17,7 @@ npm start
 ## 語音與問答
 
 - 預設依字幕檢索並引用片段，不需外部 AI 金鑰。找不到足夠資料時會提示改問。
-- 教師可在支援的瀏覽器下載 Whisper 模型，在裝置上轉錄短片。也可執行 `python -m pip install faster-whisper` 後用 `python transcribe.py --help` 查看本機轉錄方式。
+- 教師可在支援的瀏覽器下載 Whisper 模型，在裝置上轉錄短片。也可執行 `python -m pip install -r requirements-transcription.txt` 後用 `python transcribe.py --help` 查看本機轉錄方式。
 - 設定伺服器環境變數 `GEMINI_API_KEY` 後，登入者可使用生成式回答，教師也可對已上傳的小型檔案使用伺服器轉錄。用量與費用由金鑰供應商及帳戶方案決定。
 - LINE 選用環境變數 `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`LINE_BOT_URL`。LINE Messaging API Webhook 設為本站的 `/api/line-webhook`；使用者須登入並綁定。
 
@@ -35,3 +35,18 @@ npm start
 - 正式寄送密碼重設信需在伺服器設定 `RESEND_API_KEY` 與 `RESET_MAIL_FROM`。寄件地址須符合 Resend 的寄件網域驗證要求。未設定時，忘記密碼頁會指示使用者聯絡管理員。
 
 課程與修課操作的延伸功能記錄於 [FEATURES.md](FEATURES.md)。
+
+## 影片批次與背景轉錄
+
+教師在「教材」中可一起加入本機影片與 YouTube 連結。每批最多 10 支，單支最多 500 MB。批次與分段進度保存在伺服器；上傳中斷後重新選擇原檔即可續傳。相同的 YouTube 影片識別碼在同一課程只能新增一次。學生只能看到已完成字幕索引的批次教材。
+
+預設在教師的瀏覽器下載 Whisper 模型並執行轉錄，使用支援 WebCodecs 的新版 Chrome 或 Edge。瀏覽器可在站內切換頁面；需要關閉分頁或處理長影片時，可以在自己的電腦啟動下方執行器，或匯入 SRT／VTT。播放建議使用 H.264/AAC 的 MP4，其他容器的播放與解碼視瀏覽器支援而定。
+
+```sh
+python -m pip install -r requirements-transcription.txt
+python video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email teacher@example.com
+```
+
+背景執行器需要保持運作，預設會索取教師登入密碼並只取能管理的課程。可取消教師頁面的「使用此瀏覽器自動處理」選項，讓執行器接手。也可加上 `--once` 只處理目前排隊中的影片。
+
+如需從有權管理的 YouTube 影片讀取字幕，或將上傳的影片同步到組織頻道，請在伺服器設定 `YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET` 與 `YOUTUBE_REFRESH_TOKEN`，授權時使用 YouTube 可讀取字幕且可上傳的權限（例如 `youtube.force-ssl`）。第三方影片的字幕仍需權限，無法下載時可匯入字幕。Google 可能限制未審核 OAuth 專案上傳的影片為私人，系統收到此結果會保留站內影片並顯示同步失敗。

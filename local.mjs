@@ -17,7 +17,44 @@ function statement(query,args=[]){
 }
 const DB={prepare:statement,batch(stmts){sql.exec('BEGIN');try{const out=stmts.map(s=>s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}};
 function mediaPath(key){if(!/^[\w-]+$/.test(key))throw Error('Invalid key');return '.local/media/'+key}
-const FILES={async put(k,body){await fs.promises.writeFile(mediaPath(k),Readable.fromWeb(body))},async delete(k){await fs.promises.rm(mediaPath(k),{force:true})},async get(k,opts={}){const p=mediaPath(k);if(!fs.existsSync(p))return null;const range=opts.range;return {body:Readable.toWeb(fs.createReadStream(p,range?{start:range.offset,end:range.offset+range.length-1}:{})),arrayBuffer:async()=>new Response(Readable.toWeb(fs.createReadStream(p))).arrayBuffer()}}};
+function multipart(key,uploadId){
+ if(!/^[a-f0-9-]+$/i.test(uploadId))throw Error('Invalid upload ID');
+ const folder=mediaPath(key)+'-'+uploadId;
+ const partPath=number=>folder+'/'+number;
+ return {
+  uploadId,
+  async uploadPart(number,bytes){
+   const {createHash}=await import('node:crypto');
+   await fs.promises.writeFile(partPath(number),bytes);
+   return {partNumber:number,etag:createHash('sha256').update(bytes).digest('hex')};
+  },
+  async complete(parts){
+   const dest=mediaPath(key),staging=dest+'.pending';
+   await fs.promises.writeFile(staging,new Uint8Array());
+   for(const part of parts)await fs.promises.appendFile(staging,await fs.promises.readFile(partPath(part.partNumber)));
+   await fs.promises.rename(staging,dest);
+   await this.abort();
+  },
+  async abort(){await fs.promises.rm(folder,{force:true,recursive:true});}
+ };
+}
+const FILES={
+ async put(k,body){await fs.promises.writeFile(mediaPath(k),Readable.fromWeb(body));},
+ async delete(k){await fs.promises.rm(mediaPath(k),{force:true});},
+ async head(k){try{return {size:(await fs.promises.stat(mediaPath(k))).size};}catch{return null;}},
+ async get(k,opts={}){
+  const p=mediaPath(k);if(!fs.existsSync(p))return null;
+  const range=opts.range;
+  const stream=()=>fs.createReadStream(p,range?{start:range.offset,end:range.offset+range.length-1}:{});
+  return {body:Readable.toWeb(stream()),arrayBuffer:async()=>new Response(Readable.toWeb(stream())).arrayBuffer()};
+ },
+ async createMultipartUpload(k){
+  const upload= multipart(k,crypto.randomUUID());
+  await fs.promises.mkdir(mediaPath(k)+'-'+upload.uploadId);
+  return upload;
+ },
+ resumeMultipartUpload:multipart
+};
 const port=Number(process.env.PORT||4177);
 createServer(async(req,res)=>{
  try{const url=new URL(req.url,'http://'+(req.headers.host||'localhost'));

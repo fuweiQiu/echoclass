@@ -19,8 +19,9 @@ export async function canReadCourse(db,course,user) {
 export async function cleanupCourseMedia(env,courseId) {
   if(!env.FILES)return;
   try {
-    const {results}=await env.DB.prepare('SELECT id FROM course_media_cleanup WHERE course_id=?').bind(courseId).all();
+    const {results}=await env.DB.prepare('SELECT id,upload_id FROM course_media_cleanup WHERE course_id=?').bind(courseId).all();
     for(const file of results) {
+      if(file.upload_id)await env.FILES.resumeMultipartUpload(file.id,file.upload_id).abort().catch(()=>{});
       await env.FILES.delete(file.id);
       await env.DB.prepare('DELETE FROM course_media_cleanup WHERE id=?').bind(file.id).run();
     }

@@ -11,6 +11,7 @@
   "type": "module",
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "mediabunny": "^1.66.6",
     "qrcode": "^1.5.4"
   }
 }
