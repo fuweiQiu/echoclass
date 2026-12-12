@@ -41,7 +41,9 @@ function cookie(req,sid,maxAge){
 async function signIn(req,db,user,previous){
   const sid=crypto.randomUUID(), age=user.demo?7200:604800;
   if(previous)await run(db,'DELETE FROM sessions WHERE id=?',previous);
-  await run(db,'INSERT INTO sessions VALUES(?,?,?)',await digest(sid),user.id,Date.now()+age*1000);
+  const session=db.prepare('INSERT INTO sessions VALUES(?,?,?)').bind(await digest(sid),user.id,Date.now()+age*1000);
+  if(user.demo)await session.run();
+  else await db.batch([session,db.prepare("INSERT INTO activity_events(id,kind,user_id,user_name) VALUES(?,'login',?,?)").bind('login:'+crypto.randomUUID(),user.id,user.name)]);
   return json({ok:true,user},200,{'Set-Cookie':cookie(req,sid,age)});
 }
 export async function resolveSession(req,db){
@@ -75,15 +77,17 @@ async function login(req,db,path,data,session){
   if(state?.attempts>=FIVE&&state.expires>now)return lockout(state.expires);
   const row=demo||await first(db,'SELECT * FROM users WHERE email=?',email);
   const matched=demo?equal(password,'1234'):await verify(password,row);
-  if(!matched||!row||row.disabled||row.role!==selectedRole){
+  if(!matched||!row){
     const failure=await first(db,`INSERT INTO auth_limits VALUES(?,1,?)
       ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
       expires=CASE WHEN expires<=? OR attempts=? THEN excluded.expires ELSE expires END
       RETURNING attempts,expires`,bucket,now+TTL,now,now,FIVE-1);
     if(failure.attempts>=FIVE)return lockout(failure.expires);
-    return json({error:'帳號、密碼或身分不符。還可嘗試 '+(FIVE-failure.attempts)+' 次。'},401);
+    return json({error:'帳號或密碼不符。還可嘗試 '+(FIVE-failure.attempts)+' 次。'},401);
   }
   await run(db,'DELETE FROM auth_limits WHERE bucket=?',bucket);
+  if(row.disabled)return json({code:'ACCOUNT_DISABLED',error:'此帳號已停用。'},403);
+  if(row.role!==selectedRole)return json({code:'LOGIN_ROLE_MISMATCH',error:'帳號身分與選擇的登入入口不符。'},403);
   return signIn(req,db,demo?{...demo,demo:true}:publicUser(row),session);
 }
 async function register(req,env,path,data,session){

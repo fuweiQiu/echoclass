@@ -25,17 +25,27 @@ async function accessToken(env){
   cached={token:token.access_token,expires:Date.now()+Math.max(0,Number(token.expires_in)-60)*1000};
   return cached.token;
 }
+export async function youtubeChannelReady(env){
+  const token=await accessToken(env);
+  const response=await fetch('https://www.googleapis.com/youtube/v3/channels?part=id&mine=true',{
+    headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(6500)
+  });
+  if(!response.ok)throw Object.assign(Error('YouTube 頻道授權檢查失敗'),{status:response.status});
+  return Boolean((await response.json()).items?.length);
+}
 export async function beginMirror(env,job){
   const token=await accessToken(env);
   const result=await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',{
     method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
     headers:{authorization:'Bearer '+token,'content-type':'application/json','x-upload-content-type':job.mime,'x-upload-content-length':String(job.size)},
-    body:JSON.stringify({snippet:{title:Array.from(job.title).slice(0,100).join('')},status:{privacyStatus:'unlisted'}})
+    body:JSON.stringify({snippet:{title:Array.from(job.title).slice(0,100).join(''),
+      ...(job.description?{description:job.description}:{})},
+      status:{privacyStatus:'unlisted',...(job.synthetic===undefined?{}:{embeddable:true,containsSyntheticMedia:Boolean(job.synthetic)})}})
   });
   if(!result.ok)throw Error('YouTube 未能開始上傳（'+result.status+'）。');
   return new URL(result.headers.get('location')).href;
 }
-export async function mirrorPart(env,job,bytes,probe=false){
+export async function mirrorPart(env,job,bytes,probe=false,allowOtherPrivacy=false){
   const url=new URL(job.mirror_session);
   if(url.protocol!=='https:'||!['www.googleapis.com','youtube.googleapis.com','upload.youtube.com','www.youtube.com'].includes(url.hostname))
     throw Error('YouTube 未傳回可用的上傳位置。');
@@ -47,7 +57,7 @@ export async function mirrorPart(env,job,bytes,probe=false){
       headers:{authorization,'content-range':'bytes */'+job.size},body:new Uint8Array()
     });
     if(check.status===308)job.mirror_offset=rangeOffset(check);
-    else return readCompletion(check,job.size);
+    else return readCompletion(check,job.size,allowOtherPrivacy);
   }
   const start=job.mirror_offset,length=Math.min(bytes,job.size-start);
   if(length<1)throw Error('YouTube 尚未回傳完成狀態，請稍後重試。');
@@ -63,14 +73,14 @@ export async function mirrorPart(env,job,bytes,probe=false){
     if(offset<=start||offset>job.size)throw Error('YouTube 尚未確認此區段，請重試。');
     return {offset};
   }
-  return readCompletion(response,job.size);
+  return readCompletion(response,job.size,allowOtherPrivacy);
 }
-async function readCompletion(response,size){
+async function readCompletion(response,size,allowOtherPrivacy){
   if(!response.ok)throw Error('上傳至 YouTube 失敗（'+response.status+'）。');
   const data=await response.json();
   if(!/^[a-zA-Z0-9_-]{11}$/.test(data.id||''))throw Error('YouTube 未回傳影片識別碼。');
-  if(data.status?.privacyStatus!=='unlisted')throw Error('YouTube 未確認影片為不公開，請確認 OAuth 專案的審核狀態。');
-  return {offset:size,url:youtubeURL(data.id)};
+  if(data.status?.privacyStatus!=='unlisted'&&!allowOtherPrivacy)throw Error('YouTube 未確認影片為不公開，請確認 OAuth 專案的審核狀態。');
+  return {offset:size,url:youtubeURL(data.id),privacy:data.status?.privacyStatus??null};
 }
 export async function authorizedCaptions(env,id){
   const token=await accessToken(env);
@@ -86,7 +96,7 @@ export async function authorizedCaptions(env,id){
   return caption.text();
 }
 
-export async function hideOwnedVideo(env,id){
+export async function hideOwnedVideo(env,id,synthetic){
   if(!/^[a-zA-Z0-9_-]{11}$/.test(id))throw Error('Invalid YouTube video ID');
   const authorization='Bearer '+await accessToken(env);
   const base='https://www.googleapis.com/youtube/v3/videos?part=status';
@@ -97,7 +107,26 @@ export async function hideOwnedVideo(env,id){
   const fields=Object.fromEntries(['embeddable','license','publicStatsViewable','selfDeclaredMadeForKids','containsSyntheticMedia']
     .filter(k=>typeof status[k]!=='undefined').map(k=>[k,status[k]]));
   const updated=await fetch(base,{method:'PUT',headers:{authorization,'content-type':'application/json'},
-    body:JSON.stringify({id,status:{...fields,privacyStatus:'private'}}),signal:AbortSignal.timeout(12000)});
+    body:JSON.stringify({id,status:{...fields,...(synthetic===undefined?{}:{containsSyntheticMedia:Boolean(synthetic)}),privacyStatus:'private'}}),signal:AbortSignal.timeout(12000)});
   if(!updated.ok)throw Error('Could not set YouTube video to private');
+}
+
+export async function youtubeVideoStates(env,ids){
+  if(!ids.length)return new Map();
+  const authorization='Bearer '+await accessToken(env);
+  const query=new URLSearchParams({part:'status,processingDetails,contentDetails',id:ids.join(',')});
+  const response=await fetch('https://www.googleapis.com/youtube/v3/videos?'+query,{
+    headers:{authorization},signal:AbortSignal.timeout(9000)
+  });
+  if(!response.ok)throw Error('YouTube 影片狀態暫時無法檢查（'+response.status+'）。');
+  return new Map(((await response.json()).items??[]).map(item=>{
+    const state=item.status??{}, processing=item.processingDetails?.processingStatus,region=item.contentDetails?.regionRestriction;
+    const regionAllowed=!region?.blocked?.includes('TW')&&(!region?.allowed||region.allowed.includes('TW'));
+    const playable=state.uploadStatus==='processed'&&(!processing||processing==='succeeded')&&state.embeddable===true&&
+      item.contentDetails?.contentRating?.ytRating!=='ytAgeRestricted'&&regionAllowed&&
+      ['unlisted','public'].includes(state.privacyStatus);
+    const failed=['failed','rejected','deleted'].includes(state.uploadStatus)||['failed','terminated'].includes(processing);
+    return [item.id,{playable,failed,privacy:state.privacyStatus}];
+  }));
 }
 

@@ -7,9 +7,11 @@ export function limits(env){
 const allowed=()=>null;
 const quota=(code,message)=>({code,message,status:429});
 export async function reserveDaily(env,id,user){
- const {daily}=limits(env),db=env.DB;
+ const db=env.DB;
+ const override=await db.prepare('SELECT daily_question_limit FROM users WHERE id=?').bind(user).first();
+ const daily=override?.daily_question_limit??limits(env).daily;
  const result=await db.prepare(`INSERT OR IGNORE INTO question_usage(id,user_id,metered) SELECT ?,?,0
-   WHERE (SELECT COUNT(*) FROM question_usage WHERE user_id=? AND created_at>=${DAY})<?`).bind(id,user,user,daily).run();
+   WHERE ?=0 OR (SELECT COUNT(*) FROM question_usage WHERE user_id=? AND created_at>=${DAY})<?`).bind(id,user,daily,user,daily).run();
  if(result.meta.changes||await db.prepare('SELECT id FROM question_usage WHERE id=? AND user_id=?').bind(id,user).first())return allowed();
  return quota('QA_DAILY_LIMIT_EXCEEDED','今日提問已達 '+daily+' 次上限（網頁與 LINE 合計）。');
 }

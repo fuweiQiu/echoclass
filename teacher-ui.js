@@ -14,9 +14,8 @@ function select(label,options,value){
   for(const [v,t] of options){const opt=h('option',t);opt.value=v;el.append(opt);}
   if(value!==undefined)el.value=value;wrap.append(h('span',label),el);return {wrap,el};
 }
-const fmt=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
-async function call(name,data,options){
-  const req=options||(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+async function call(name,data){
+  const req=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};
   const res=await fetch('/api/manage/'+name,req);
   let result;try{result=await res.json();}catch{throw new Error('伺服器未回傳資料');}
   if(!res.ok)throw new Error(result.error||'操作未完成');return result;
@@ -42,12 +41,12 @@ function installStyles(){
 .ce-author details{margin:.65rem 0}.ce-author summary{cursor:pointer;color:#0c6467}.ce-author pre{font:inherit;white-space:pre-wrap;color:#213941}.ce-author .ce-courses{display:flex;align-items:end;flex-wrap:wrap;gap:.6rem}.ce-author .ce-courses label{flex:1 1 240px}
 `;document.head.append(s);
 }
-window.renderManage=async function renderManage(container,user){
+window.renderManage=async function renderManage(container,user,selection={}){
   installStyles();
   const shell=h('div',undefined,'ce-author ce-rows'),picker=h('div',undefined,'ce-courses'),tabs=h('nav',undefined,'ce-tabs'),notice=h('div',undefined,'ce-state'),body=h('div',undefined,'ce-rows');
   notice.setAttribute('role','status');tabs.setAttribute('aria-label','管理功能');
   container.replaceChildren(shell);shell.append(h('h2',user.role==='admin'?'教務管理':'教師工作台'),picker,tabs,notice,body);
-  let courseId='',mode='教材',detail,version=0,teachers=[];
+  let courseId=selection.courseId||'',mode=selection.shortId?'教學短片':'教材',detail,version=0,teachers=[];
   const courseStates=['草稿','已發布','封存'];
   const courseValues=['draft','published','archived'];
   function message(t,error=false){notice.textContent=t;notice.className='ce-state'+(error?' ce-error':'');}
@@ -91,13 +90,7 @@ window.renderManage=async function renderManage(container,user){
     }
     return edit;
   }
-  async function upload(file,kind){
-    if(file.size>64*1024*1024)throw new Error('檔案超過 64 MB，請改用影片網址。');
-    const url='upload?course='+encodeURIComponent(courseId)+'&kind='+kind;
-    const result=await call(url,undefined,{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream'},body:file});return result.url;
-  }
   function files(label,accept){const x=input(label,'file','',false);x.el.accept=accept;return x;}
-  const mediaAccept='video/mp4,video/webm,audio/mpeg,audio/mp4,audio/webm,audio/wav';
   async function readCaptions(file){if(!file)return '';if(file.size>2000000)throw new Error('字幕檔上限為 2 MB');return file.text();}
   async function lessons(){
     const workbench=h('div',undefined,'ce-rows');
@@ -196,58 +189,51 @@ window.renderManage=async function renderManage(container,user){
       csvText=text;showReport(report,false);
     });
     const rosterList=box(...rosterNodes(detail.students));rosterList.id='ce-roster-list';
+    const historyRows=box(),history=toggle('查看已撤銷的修課紀錄',historyRows);
+    const historyDate=new Intl.DateTimeFormat('zh-TW',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Taipei'});
+    const time=value=>value?historyDate.format(new Date(value.replace(' ','T')+'Z')):'未記錄';
+    async function readHistory(before=''){
+      const res=await call('roster-history?course='+encodeURIComponent(courseId)+(before?'&before='+before:''));
+      historyRows.querySelector('button[data-more]')?.remove();
+      if(!res.items.length&&!before)historyRows.replaceChildren(note('目前沒有撤銷紀錄。'));
+      for(const item of res.items){
+        const reinstate=!item.active&&item.email?btn('恢復修課資格',async()=>{
+          const result=await call('enroll',{course_id:courseId,emails:item.email});
+          if(!result.matched)throw Error('此帳號目前無法加入修課。');
+          await next('已恢復修課資格，舊的撤銷紀錄保留。');
+        },true):null;
+        historyRows.append(row(h('strong',item.name??'舊帳號'),note(item.email??''),
+          note('加入 '+time(item.assigned_at)+' · 撤銷 '+time(item.revoked_at)+(item.active?' · 已重新加入':'')),...(reinstate?[reinstate]:[])));
+      }
+      if(res.next){
+        const more=btn('載入更多撤銷紀錄',()=>readHistory(res.next),true);
+        more.dataset.more='';
+        historyRows.append(more);
+      }
+    }
+    history.ontoggle=async()=>{
+      if(!history.open||historyRows.childElementCount)return;
+      try{await readHistory();}catch(error){message(error.message,true);}
+    };
     body.append(
       card('逐筆加入',note('請輸入已註冊學生的完整 Email。'),form([emails.wrap],'加入修課名單',async()=>{
         const r=await call('enroll',{course_id:courseId,emails:emails.el.value});
         await next('成功比對 '+r.matched+' 位學生。'+(r.missing.length?'無可加入的帳號：'+r.missing.join('、'):''));
       })),
       card('CSV 名單預檢與匯入',note('欄位需要「姓名、Email、學號」。新帳號以學號為初始密碼，首次登入需修改。'),previewForm,preview),
-      card('修課名單',rosterList)
+      card('修課名單',rosterList,history)
     );
   }
-  function review(){
-    const stages={draft:'腳本草稿',returned:'待修改',pending:'等待審核',published:'已發布',archived:'已封存'};
-    const topics=detail.topics.map(t=>[t.question,t.question+'（'+t.count+' 次）']);
-    const topic=select('學生提問',topics);
-    const rows=detail.shorts.map(s=>{
-      const src=JSON.parse(s.sources||'[]');
-      const sourceRows=src.map((x,i)=>{const v=detail.videos.find(z=>z.id===x.video_id);return note('['+(i+1)+'] '+(v?.title||'課程教材')+' '+fmt(x.start)+'–'+fmt(x.end)+' · '+x.text);});
-      const fields=[h('strong',s.title),note(stages[s.status]||s.status),toggle('檢視腳本與來源',h('pre',s.script),...sourceRows)];
-      const update=async(action,url)=>{await call('review',{course_id:courseId,id:s.id,action,url});await next('已更新短片狀態。');};
-      if(s.url){const a=h('a','開啟影片預覽');a.href=s.url;a.target='_blank';a.rel='noopener noreferrer';fields.push(a);}
-      if(['draft','returned'].includes(s.status)){
-        const url=input('成品影片網址','url','',false),file=files('或上傳成品',mediaAccept);
-        fields.push(toggle('提交短片成品',form([url.wrap,file.wrap],'送出審核',async()=>{
-          if(!file.el.files[0]&&!url.el.value)throw new Error('請提供短片檔案或網址');
-          await update('submit',file.el.files[0]?await upload(file.el.files[0],'short'):url.el.value);
-        })));
-      }else if(s.status==='pending')fields.push(actions(btn('審核通過並發布',()=>update('approve')),btn('退回修改',()=>update('reject'),true)));
-      else if(s.status==='published')fields.push(btn('封存短片',()=>update('archive'),true));
-      return row(...fields);
-    });
-    body.append(card('從學生提問製作短片',topics.length?form([topic.wrap],'建立短片腳本',async()=>{
-      await call('script',{course_id:courseId,question:topic.el.value});await next('已建立腳本及引用片段。');
-    }):note('學生開始提問後，這裡會列出候選主題。')),card('腳本與短片',...(rows.length?rows:[note('尚無腳本。')])));
+  async function review(){
+    const {renderShortStudio}=await import('/short-ui.js');
+    if(body.isConnected)await renderShortStudio(body,{api:selection.api,course:courseId,selected:selection.shortId});
   }
-  async function administration(){
-    const data=await call('admin'),a=input('公告標題'),b=input('公告內容','textarea');
-    const roleLabel={student:'學生',teacher:'教師',admin:'管理員'};
-    const accounts=data.users.map(u=>{
-      const role=select('角色',Object.entries(roleLabel),u.role);
-      return row(h('strong',u.name),note(u.email+' · '+roleLabel[u.role]),u.role==='admin'?note('管理員帳號'):toggle('變更權限',form([role.wrap],'儲存權限',async()=>{
-        if(!confirm('將 '+u.name+' 的角色設為'+roleLabel[role.el.value]+'？'))return;
-        await call('role',{id:u.id,role:role.el.value});await next('帳號權限已更新。');
-      })));
-    });
-    const reports=data.reports.map(r=>{
-      const status=select('處理進度',[['open','待處理'],['processing','處理中'],['closed','已結案']],r.status);
-      return row(h('strong',r.name),note(r.description),form([status.wrap],'更新進度',async()=>{
-        await call('report-status',{id:r.id,status:status.el.value});await next('已更新回報。');
-      }));
-    });
-    return [card('全站統計',note(`${data.stats.users} 個帳號　${data.stats.courses} 門課程　${data.stats.videos} 支教材　${data.stats.questions} 則提問`)),card('發布公告',form([a.wrap,b.wrap],'發布給全站',async()=>{
-      await call('announce',{title:a.el.value,body:b.el.value});await next('公告已發布。');
-    })),card('帳號與權限',...accounts),card('問題回報',...(reports.length?reports:[note('沒有待查閱的回報。')]))];
+  function administration(){
+    const overview=h('a','系統總覽');overview.href='#dashboard';
+    const accounts=h('a','管理使用者');accounts.href='#users';
+    const notices=h('a','發布系統公告');notices.href='#notices';
+    const reports=h('a','處理問題回報');reports.href='#feedback';
+    return [card('管理功能',actions(overview,accounts,notices,reports))];
   }
   async function refresh(){
     const token=++version;
@@ -261,10 +247,11 @@ window.renderManage=async function renderManage(container,user){
     const views=[...(courseId?['教材','修課名單','教學短片','課程設定']:[]),...(user.role==='admin'?['全站管理']:[])];
     tabs.replaceChildren(...views.map(v=>btn(v,()=>{mode=v;return refresh();},v!==mode)));
     body.replaceChildren();
-    if(mode==='全站管理'){const nodes=await administration();if(token===version)body.append(...nodes);return;}
+    if(mode==='全站管理'){body.append(...administration());return;}
     if(!courseId||mode==='新增'){body.append(courseEditor());return;}
+    if(mode==='教學短片'){await review();return;}
     const d=await call('detail?course='+encodeURIComponent(courseId));if(token!==version)return;detail=d;
-    if(mode==='修課名單')roster();else if(mode==='教學短片')review();else if(mode==='課程設定')body.append(courseEditor(detail.course));else await lessons();
+    if(mode==='修課名單')roster();else if(mode==='課程設定')body.append(courseEditor(detail.course));else await lessons();
   }
   try{await refresh();}catch(e){message(e.message,true);}
 };

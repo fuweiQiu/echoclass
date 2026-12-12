@@ -5,6 +5,7 @@ import {authorizedCaptions,beginMirror,mirrorPart,youtubeEnabled,youtubeId,youtu
 
 export const CHUNK=8*1024*1024;
 export const LIMIT=500*1024*1024;
+export const processorEnabled=env=>Boolean(env.VIDEO_RUNNER_REPOSITORY_ID&&env.VIDEO_RUNNER_WORKFLOW_REF);
 const LEASE_MS=120000;
 const formats={
   mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',mkv:'video/x-matroska',
@@ -38,7 +39,16 @@ async function readJSON(req){
 }
 async function expire(db,course){
   await run(db,`UPDATE video_jobs SET status='failed',failure_stage='processing',lease=NULL,error='轉錄工作中斷或已逾時，可單獨重試。',updated_at=?
-    WHERE course_id=? AND status='processing' AND lease_until<?`,Date.now(),course,Date.now());
+    WHERE (? IS NULL OR course_id=?) AND status='processing' AND lease_until<?`,Date.now(),course,course,Date.now());
+}
+export async function pendingVideoJobs(env){
+  const db=env.DB,mirror=Number(youtubeEnabled(env));
+  await expire(db,null);
+  return all(db,`SELECT j.id,j.source,CASE WHEN j.status='queued' THEN 'process' ELSE 'mirror' END action
+    FROM video_jobs j JOIN courses c ON c.id=j.course_id WHERE c.teacher_id<>'system'
+      AND (j.status='queued' OR (?=1 AND j.status='completed' AND j.uploaded_at IS NOT NULL
+        AND (j.mirror_status='pending' OR (j.mirror_status='uploading' AND j.mirror_until<?))))
+    ORDER BY CASE WHEN j.status='queued' THEN 0 ELSE 1 END,j.updated_at,j.rowid LIMIT 16`,mirror,Date.now());
 }
 async function list(db,course,only=null){
   const batches=only?await all(db,'SELECT id,created_at FROM video_batches WHERE id=? AND course_id=?',only,course):
@@ -71,8 +81,15 @@ async function newBatch(env,user,data){
   if(!idPattern.test(id||'')||!Array.isArray(data.items)||!data.items.length||data.items.length>10)
     fail(400,'每個批次需包含 1 至 10 支影片。');
   if((await list(db,course,id)).length)return (await list(db,course,id))[0];
-  const inputs=data.items.map(mediaInput);
-  if(inputs.some(x=>x.source==='file')&&!env.FILES)fail(503,'尚未啟用影片儲存空間。');
+  const inputs=data.items.map((item,index)=>{
+    try{return mediaInput(item);}
+    catch(error){
+      if(!error.status)throw error;
+      return {source:item?.source==='youtube'?'youtube':'file',title:String(item?.title||'第 '+(index+1)+' 支影片').trim().slice(0,180),
+        name:typeof item?.name==='string'?item.name.slice(0,255):null,error:message(error)};
+    }
+  });
+  if(inputs.some(x=>x.source==='file'&&!x.error)&&!env.FILES)fail(503,'尚未啟用影片儲存空間。');
   const mirror=data.mirror===true;
   if(mirror&&!youtubeEnabled(env))fail(503,'尚未設定 YouTube OAuth。');
   const now=Date.now();
@@ -81,13 +98,17 @@ async function newBatch(env,user,data){
   const inserts=[stmt(db,'INSERT INTO video_batches(id,course_id,owner_id) VALUES(?,?,?)',id,course,user.id)];
   for(const input of inputs){
     const jid=uuid();
-    if(input.source==='youtube'){
+    if(input.error){
+      inserts.push(stmt(db,`INSERT INTO video_jobs(id,batch_id,course_id,title,source,name,status,error,failure_stage,updated_at)
+        VALUES(?,?,?,?,?,?,'failed',?,'validation',?)`,jid,id,course,input.title,input.source,input.name,input.error,now));
+    }else if(input.source==='youtube'){
       const duplicate=ids.has(input.youtube);
       ids.add(input.youtube);
-      if(!duplicate)inserts.push(stmt(db,'INSERT INTO videos(id,course_id,title,url,youtube_id) VALUES(?,?,?,?,?)',jid,course,input.title,input.url,input.youtube));
+      if(!duplicate)inserts.push(stmt(db,'INSERT OR IGNORE INTO videos(id,course_id,title,url,youtube_id) VALUES(?,?,?,?,?)',jid,course,input.title,input.url,input.youtube));
       inserts.push(stmt(db,`INSERT INTO video_jobs(id,batch_id,course_id,title,source,source_url,youtube_id,mirror_status,status,error,failure_stage,updated_at)
-        VALUES(?,?,?,?,'youtube',?,?,'off',?,?,?,?)`,jid,id,course,input.title,input.url,input.youtube,
-      duplicate?'failed':'queued',duplicate?'此課程已有相同 YouTube 影片。':null,duplicate?'duplicate':null,now));
+        SELECT ?,?,?,?,'youtube',?,?,'off',CASE WHEN valid THEN 'queued' ELSE 'failed' END,
+          CASE WHEN valid=0 THEN '此課程已有相同 YouTube 影片。' END,CASE WHEN valid=0 THEN 'duplicate' END,?
+        FROM (SELECT EXISTS(SELECT 1 FROM videos WHERE id=?) valid)`,jid,id,course,input.title,input.url,input.youtube,now,jid));
     }else{
       inserts.push(stmt(db,`INSERT INTO video_jobs(id,batch_id,course_id,title,source,mirror_status,name,mime,size,fingerprint,status,updated_at)
         VALUES(?,?,?,?,'file',?,?,?,?,?,'uploading',?)`,jid,id,course,input.title,mirror&&!input.mime.startsWith('audio/')?'pending':'off',input.name,input.mime,input.size,input.fingerprint,now));
@@ -113,7 +134,7 @@ async function getUpload(env,job){
   if(!stored?.upload_id)fail(409,'上傳工作已變更。');
   return env.FILES.resumeMultipartUpload(job.id,stored.upload_id);
 }
-async function exactBytes(request,expected){
+export async function exactBytes(request,expected){
   const body=new Uint8Array(expected),reader=request.body?.getReader();
   if(!reader)fail(400,'缺少上傳內容。');
   let position=0;
@@ -204,6 +225,7 @@ async function mirrorStep(env,job,retry){
   if(!youtubeEnabled(env))fail(503,'尚未設定 YouTube OAuth。');
   if(job.source!=='file'||!job.uploaded_at||job.mirror_status==='off')fail(409,'此影片未啟用 YouTube 上傳。');
   if(job.mirror_status==='completed')return {status:'completed'};
+  if(job.status!=='completed')fail(409,'教材處理完成後才會同步 YouTube。');
   if(job.mirror_status==='failed'&&!retry)fail(409,'請使用單支重試。');
   const token=uuid(),db=env.DB,now=Date.now();
   const taken=await run(db,`UPDATE video_jobs SET mirror_lease=?,mirror_until=?,mirror_status='uploading',mirror_error=NULL
@@ -215,7 +237,7 @@ async function mirrorStep(env,job,retry){
       job.mirror_session=await beginMirror(env,job);
       await run(db,'UPDATE video_jobs SET mirror_session=? WHERE id=? AND mirror_lease=?',job.mirror_session,job.id,token);
     }
-    const next=await mirrorPart(env,job,CHUNK,retry&&resumeExisting);
+    const next=await mirrorPart(env,job,CHUNK,(retry||job.mirror_status==='uploading')&&resumeExisting);
     const oldId=job.mirror_url?youtubeId(job.mirror_url):null;
     const nextId=next.url?youtubeId(next.url):null;
     const status=next.url?'completed':'pending';
@@ -242,7 +264,7 @@ export async function mediaJobs(req,env,user,path){
     if(req.method==='GET'&&action==='list'){
       const course=url.searchParams.get('course')||'';
       await guard(db,user,course);await expire(db,course);
-      return json({batches:await list(db,course),chunkSize:CHUNK,youtubeEnabled:youtubeEnabled(env)});
+      return json({batches:await list(db,course),chunkSize:CHUNK,youtubeEnabled:youtubeEnabled(env),backgroundEnabled:processorEnabled(env)});
     }
     if(req.method==='PUT'&&action==='part'){
       const job=await findJob(db,user,url.searchParams.get('id'));

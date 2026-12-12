@@ -1,4 +1,4 @@
-import { line } from './ai.mjs';
+import { line,lineEnabled } from './line.mjs';
 import { manage } from './teacher.mjs';
 import { assets,demos } from './generated.mjs';
 import { accountAPI, json, resetEnabled, resolveSession } from './accounts.mjs';
@@ -7,6 +7,14 @@ import { chatAPI } from './conversations.mjs';
 import { reportViewing,watchState } from './watch-progress.mjs';
 import { visibleVideosSQL } from './video-library.mjs';
 import { canReadCourse, readCourse } from './courses.mjs';
+import {countNotices,noticeAPI} from './notices.mjs';
+import {dashboardAPI,dashboardUsers} from './dashboard.mjs';
+import {assetAPI,shortView,shortWall} from './short-assets.mjs';
+import {shortStudio} from './short-studio.mjs';
+import {reportsAPI} from './reports.mjs';
+import {youtubeURL} from './youtube.mjs';
+import {processorAPI} from './video-processor.mjs';
+import {healthAPI} from './service-health.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -39,11 +47,22 @@ async function application(req,env,ctx){
  const url=new URL(req.url),p=url.pathname,db=env.DB;
  if(!p.startsWith('/api/'))return serveAsset(p,req)||new Response('找不到頁面',{status:404});
  if(!['GET','HEAD'].includes(req.method)&&req.headers.get('Origin')&&req.headers.get('Origin')!==url.origin)return json({error:'來源不符'},403);
+ if(p.startsWith('/api/processor/'))return processorAPI(req,env,p);
  const {session,user:identity}=await resolveSession(req,db);
- if(p==='/api/me')return json({user:identity,lineEnabled:!identity?.demo&&!identity?.mustChangePassword&&!!(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN),resetEnabled:resetEnabled(env)});
+ if(p==='/api/me')return json({user:identity,lineEnabled:!identity?.demo&&!identity?.mustChangePassword&&lineEnabled(env),
+   resetEnabled:resetEnabled(env),unread:await countNotices(db,identity)});
  const account=await accountAPI(req,env,p,identity,session);
  if(account)return account;
  if(identity?.mustChangePassword)return json({error:'請先在我的帳號變更初始密碼。'},403);
+ if(p==='/api/notices')return noticeAPI(req,db,identity);
+ if(p==='/api/dashboard')return dashboardAPI(req,env,identity,demos);
+ if(p==='/api/dashboard/health')return healthAPI(req,env,identity);
+ if(p==='/api/dashboard/users')return dashboardUsers(req,env,identity);
+ if(p==='/api/short-view')return shortView(req,env,identity);
+ if(p==='/api/shorts'||p.startsWith('/api/shorts/'))return json(await shortWall(req,env,identity,p));
+ if(p==='/api/short-studio')return shortStudio(req,env,identity);
+ if(p.startsWith('/api/short-assets/'))return assetAPI(req,env,identity,p);
+ if(p==='/api/reports'||p.startsWith('/api/reports/'))return reportsAPI(req,env,identity,p);
  if(identity?.demo&&(p.startsWith('/api/manage/')||p.startsWith('/api/line')))return json({error:'展示帳號只能操作公開示範課。'},403);
  const user=identity?.demo?null:identity;
  if(p.startsWith('/api/line'))return line(req,env,user,p);
@@ -56,8 +75,9 @@ async function application(req,env,ctx){
  if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'這門課尚未開放，或你目前沒有修課資格。',code:'COURSE_ACCESS_DENIED',sources:[]},403);
  if(p==='/api/course'&&req.method==='GET'){
   const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
+  const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
   return json({course:await first(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE id=?",course),videos,
-    shorts:await all(db,"SELECT title,url FROM shorts WHERE course_id=? AND status='published'",course),
+    shorts:clips.map(clip=>({...clip,url:youtubeURL(clip.youtube_id)})),
     ...await watchState(db,user,course)});
  }
  if(p==='/api/progress'&&req.method==='POST')return json(await reportViewing(db,user?.role==='student'?user:null,course,body));

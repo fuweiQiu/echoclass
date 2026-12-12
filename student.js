@@ -3,7 +3,7 @@
   const app = document.querySelector("#app");
   const state = {
     user: null,
-    lineEnabled: false,
+    unread: 0,
     courses: [],
     course: null,
     data: null,
@@ -40,6 +40,7 @@
     back: '<path d="m15 5-7 7 7 7"/>',
     send: '<path d="m3 4 19 8-19 8 4-8zM7 12h15"/>',
     message: '<path d="M3 5h18v13H8l-5 3z"/><path d="M7 9h10m-10 5h6"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   };
   const ic = (k) =>
     '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24">' +
@@ -131,12 +132,14 @@
   }
   const isAdminPath = () => /^\/admin\/?$/.test(location.pathname);
   function route() {
-    const [page, id] = location.hash.slice(1).split("/");
+    const [page, id, detail] = location.hash.slice(1).split("/");
     let decoded = "";
+    let item = "";
     try {
       decoded = decodeURIComponent(id || "");
+      item = decodeURIComponent(detail || "");
     } catch {}
-    return { page: page || (isAdminPath() ? state.user?.role === "admin" ? "manage" : "admin" : "home"), id: decoded };
+    return { page: page || (isAdminPath() ? state.user?.role === "admin" ? "dashboard" : "admin" : state.user ? "dashboard" : "home"), id: decoded, item };
   }
   function isStaff() {
     return ["teacher", "admin"].includes(
@@ -148,8 +151,10 @@
     const links = [
       ["home", "book", "我的教室"],
       ["line", "chat", "LINE 助教"],
-      ["feedback", "message", "公告與回報"],
+      ["feedback", "message", "問題回報"],
     ];
+    if (state.user) links.unshift(["dashboard", "settings", "總覽"]);
+    if (state.user?.role==="student") links.splice(2,0,["shorts","play","教學短片"]);
     if (isStaff())
       links.push([
         "manage",
@@ -187,7 +192,9 @@
       e(crumb) +
       '</span><div class="account">' +
       (state.user
-        ? '<a class="accountname" href="#profile">' +
+        ? (state.user.mustChangePassword ? "" : '<a class="notification-link" id="notificationLink" href="#notices">' +
+          ic("bell") + '<span>通知</span><span id="notificationCount" class="notification-count" hidden></span></a>') +
+          '<a class="accountname" href="#profile">' +
           e(state.user.name || state.user.email) +
           '</a><button id="logout">登出</button>'
         : '<a class="smallbutton" href="#login">' + ic("user") + "登入</a>") +
@@ -199,6 +206,7 @@
         try {
           await api("/api/logout", {});
           state.user = null;
+          state.unread = 0;
           state.sessionHistory = [];
           if (isAdminPath()) location.assign("/admin");
           else if (location.hash === "#home") render();
@@ -208,7 +216,16 @@
           render();
         }
       });
+    updateUnread(state.unread);
     return document.querySelector("#main");
+  }
+  function updateUnread(count) {
+    state.unread = count || 0;
+    const badge = document.querySelector("#notificationCount");
+    if(!badge)return;
+    badge.textContent = state.unread > 99 ? "99+" : String(state.unread);
+    badge.hidden = !state.unread;
+    document.querySelector("#notificationLink").setAttribute("aria-label","通知，"+state.unread+" 則未讀");
   }
   const heading = (title, desc = "") =>
     '<div class="heading"><h1>' +
@@ -318,6 +335,7 @@
     const example={"demo":"主鍵和外鍵有什麼差別？","demo-statistics":"中位數是什麼？","demo-python":"字典怎麼用？","demo-media":"如何交叉查證？"}[course.id];
     root.innerHTML =
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
+      (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
       '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
       '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
@@ -382,9 +400,12 @@
       choose(video,Math.max(0,Number(source.start)||0),true);
       area.scrollIntoView({behavior:"smooth",block:"center"});
     }});
-    root.querySelector("#shorts").innerHTML=d.shorts.length?
-      d.shorts.map(v=>"<article><h3>"+e(v.title)+"</h3>"+player(v.url)+"</article>").join(""):
+    const shorts=root.querySelector("#shorts");
+    const wall="#shorts/"+encodeURIComponent(course.id);
+    shorts.innerHTML=d.shorts.length?
+      d.shorts.map(v=>'<article><h3>'+e(v.title)+'</h3><a class="btn secondary" href="'+wall+'/'+encodeURIComponent(v.id)+'">播放短片</a></article>').join(""):
       '<p class="hint">教師發布的複習短片會顯示在這裡。</p>';
+    if(tracked)shorts.insertAdjacentHTML("beforeend",'<p><a href="'+wall+'">查看這門課的短片</a></p>');
   }
   async function course(root, id, token) {
     const [list, d] = await Promise.all([
@@ -411,7 +432,7 @@
   async function syncIdentity() {
     const me = await api("/api/me");
     state.user = me.user;
-    state.lineEnabled = me.lineEnabled;
+    state.unread = me.unread || 0;
     state.resetEnabled = me.resetEnabled;
   }
   function auth(root, page) {
@@ -444,8 +465,8 @@
         await api("/api/" + action, input);
         if (!root.isConnected) return;
         await syncIdentity();
-        const next = state.user?.mustChangePassword ? "profile" : openDestination() || (isStaff() ? "manage" : "home");
-        if (setup) location.assign("/admin#manage");
+        const next = state.user?.mustChangePassword ? "profile" : openDestination() || "dashboard";
+        if (setup) location.assign("/admin#dashboard");
         else location.hash = next;
       } catch (err) {
         tell(root.querySelector("#authStatus"), err.message, true);
@@ -542,93 +563,10 @@
   function demoManage(root){
     root.innerHTML=heading("系統管理展示") + '<section class="panel"><h2>展示管理員</h2><p>這裡使用示範資料。正式管理員登入後可管理帳號、課程、教材、公告及問題回報。</p><dl><dt>示範課程</dt><dd>資料庫、統計、Python、媒體素養</dd><dt>教材</dt><dd>4 部影片</dd><dt>公開展示帳號</dt><dd>學生與管理員</dd></dl><a class="btn" href="/?course=demo">查看示範課程</a></section>';
   }
-  function line(root) {
-    root.innerHTML =
-      heading("LINE 課程助教") +
-      '<section class="panel"><h2>連結你的 LINE 帳號</h2><p>在 LINE 選擇修習的課程，直接從聊天室提問並開啟影片片段。</p>' +
-      (!state.user
-        ? '<a class="btn" href="#login">登入以綁定</a>'
-        : !state.lineEnabled
-          ? '<p class="notice">本網站尚未啟用 LINE 串接，目前可以在課程頁面提問。</p>'
-          : '<button id="bind" class="btn">取得綁定碼</button><div id="binding" role="status"></div>') +
-      "</section>";
-    const b = root.querySelector("#bind");
-    if (b)
-      b.onclick = async () => {
-        b.disabled = true;
-        try {
-          const d = await api("/api/line-bind", {}),
-            dest = safeUrl(d.botUrl);
-          root.querySelector("#binding").innerHTML =
-            "<p>將一次性綁定碼傳給 LINE 助教。</p><p><strong>" +
-            e(d.code) +
-            "</strong></p>" +
-            (dest
-              ? '<a class="btn secondary" href="' +
-                e(dest) +
-                '" target="_blank" rel="noopener noreferrer">開啟 LINE</a>'
-              : "");
-        } catch (err) {
-          tell(root.querySelector("#binding"), err.message, true);
-        } finally {
-          b.disabled = false;
-        }
-      };
-  }
-  async function feedback(root, token) {
-    root.innerHTML =
-      heading("公告與問題回報") +
-      '<section class="panel"><h2>系統公告</h2><div id="announcements"></div></section><section class="panel"><h2>回報問題</h2>' +
-      (state.user
-        ? '<form class="formstack"><label>遇到什麼問題？<textarea class="field" name="description" rows="4" required maxlength="1500"></textarea></label><button class="btn">送出回報</button></form><p id="reportStatus" role="status" hidden></p>'
-        : '<p><a href="#login">登入</a>後可回報問題。</p>') +
-      "</section>";
-    const list = root.querySelector("#announcements");
-    if (!state.user) list.textContent = "登入後可查看系統公告。";
-    else {
-      try {
-        const r = await api("/api/manage/announcements");
-        if (token !== generation) return;
-        const arr = Array.isArray(r) ? r : r.announcements || [];
-        list.innerHTML = arr.length
-          ? arr
-              .map(
-                (x) =>
-                  "<article><h3>" +
-                  e(x.title) +
-                  '</h3><p class="plain">' +
-                  e(x.body) +
-                  "</p></article>",
-              )
-              .join("")
-          : '<p class="hint">目前沒有公告。</p>';
-      } catch (err) {
-        tell(list, err.message, true);
-      }
-    }
-    const f = root.querySelector("form");
-    if (f)
-      f.onsubmit = async (ev) => {
-        ev.preventDefault();
-        const b = f.querySelector("button");
-        b.disabled = true;
-        try {
-          await api("/api/manage/report", {
-            description: f.description.value.trim(),
-          });
-          f.reset();
-          tell(root.querySelector("#reportStatus"), "已送出問題回報。");
-        } catch (err) {
-          tell(root.querySelector("#reportStatus"), err.message, true);
-        } finally {
-          b.disabled = false;
-        }
-      };
-  }
   async function render() {
     stopPlayback?.();stopPlayback=null;stopChat?.();stopChat=null;
     const token = ++generation;
-    let { page, id } = route();
+    let { page, id, item } = route();
     if (state.user?.mustChangePassword) page = "profile";
     const titles = {
       home: "我的教室",
@@ -640,8 +578,12 @@
       admin: "管理員登入",
       forgot: "重設密碼",
       setup: "初始化",
-      feedback: "公告與回報",
+      feedback: state.user?.role==="admin"?"問題回報處理":"問題回報",
+      shorts: "教學短片",
       profile: "我的帳號",
+      dashboard: "總覽",
+      notices: "站內通知",
+      users: "使用者管理",
     };
     document.title = (titles[page] || "我的教室") + "｜回課 EchoClass";
     const root = shell(page, titles[page] || "我的教室");
@@ -651,8 +593,31 @@
       if (["login", "register", "setup", "admin"].includes(page)) auth(root, page);
       else if (page === "forgot") forgot(root);
       else if (page === "course") await course(root, id || "demo", token);
-      else if (page === "line") line(root);
-      else if (page === "feedback") await feedback(root, token);
+      else if (page === "line") {
+        const {renderLine}=await import("/engagement-ui.js");
+        const chosen=id?(await api("/api/course?id="+encodeURIComponent(id))).course:null;
+        if(root.isConnected)await renderLine(root,{api,user:state.user,course:chosen});
+      }
+      else if (page === "dashboard" && state.user) {
+        const {renderDashboard}=await import("/engagement-ui.js");
+        if(root.isConnected)await renderDashboard(root,api);
+      }
+      else if (page === "notices" && state.user) {
+        const {renderNotices}=await import("/engagement-ui.js");
+        if(root.isConnected)await renderNotices(root,{api,user:state.user,updateUnread});
+      }
+      else if (page === "users" && state.user?.role==="admin" && !state.user.demo) {
+        const {renderUsers}=await import("/engagement-ui.js");
+        if(root.isConnected)await renderUsers(root,api,state.user);
+      }
+      else if (page === "feedback") {
+        const {renderReports}=await import("/reports-ui.js");
+        if(root.isConnected)await renderReports(root,{api,user:state.user});
+      }
+      else if (page === "shorts") {
+        const {renderShortWall}=await import("/short-ui.js");
+        if(root.isConnected)await renderShortWall(root,{api,user:state.user,course:id,clipId:item});
+      }
       else if (page === "manage" && state.user?.demo && state.user.role === "admin") demoManage(root);
       else if (page === "manage" && isStaff()) {
         root.innerHTML =
@@ -660,7 +625,7 @@
           '<div id="manage"></div>';
         if (typeof window.renderManage !== "function")
           throw Error("教學管理介面未載入");
-        await window.renderManage(root.querySelector("#manage"), state.user);
+        await window.renderManage(root.querySelector("#manage"), state.user, {courseId:id,shortId:item,api});
       } else if (page === "profile" && state.user) await profile(root);
       else if (page === "manage") auth(root, isAdminPath() ? "admin" : "login");
       else await home(root, token);
@@ -674,6 +639,14 @@
     }
   }
   addEventListener("hashchange", render);
+  document.addEventListener("visibilitychange",async()=>{
+    const user=state.user;
+    if(document.visibilityState!=="visible"||!user||user.demo||user.mustChangePassword)return;
+    try{
+      const me=await api("/api/me");
+      if(state.user===user&&me.user?.id===user.id)updateUnread(me.unread);
+    }catch{}
+  });
   async function init() {
     try {
       await syncIdentity();

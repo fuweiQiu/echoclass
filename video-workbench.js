@@ -3,6 +3,7 @@ const CHUNK=8*1024*1024,LIMIT=500*1024*1024;
 const localTasks=new Map();
 const courseTasks=new Map();
 const browserProcessing=new Map();
+const hostedProcessing=new Map();
 const listeners=new EventTarget();
 const elements=(tag,text)=>Object.assign(document.createElement(tag),text===undefined?{}:{textContent:text});
 const formatSize=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB';
@@ -21,7 +22,7 @@ async function uploadPart(id,index,blob){
   });
   if(!res.ok)throw Error((await res.json().catch(()=>({}))).error||'上傳中斷，請續傳。');
 }
-async function fingerprint(file){
+export async function fingerprint(file){
   const hashes=new Uint8Array(Math.ceil(file.size/CHUNK)*32);
   for(let offset=0,i=0;offset<file.size;offset+=CHUNK,i++){
     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',await file.slice(offset,offset+CHUNK).arrayBuffer()));
@@ -103,7 +104,7 @@ async function drive(course){
         // Refresh from the server after each item. Another tab may have won its lease.
         continue;
       }
-      const mirror=jobs.find(job=>job.uploaded_at&&job.mirror_status==='pending'&&!localTasks.has(job.id));
+      const mirror=!hostedProcessing.get(course)&&jobs.find(job=>job.status==='completed'&&job.uploaded_at&&job.mirror_status==='pending'&&!localTasks.has(job.id));
       if(mirror){
         const result=await call('mirror',{id:mirror.id}).catch(()=>null);
         emit();
@@ -190,8 +191,8 @@ export async function renderVideoWorkbench(root,course){
   const mirror=elements('input');mirror.type='checkbox';mirror.style.width='auto';
   const auto=elements('input');auto.type='checkbox';auto.style.width='auto';
   const preference='echo-video-local-'+course;
-  auto.checked=localStorage.getItem(preference)!=='off';
-  browserProcessing.set(course,auto.checked);
+  const processingInfo=elements('p');
+  browserProcessing.set(course,false);
   auto.onchange=()=>{
     localStorage.setItem(preference,auto.checked?'on':'off');
     browserProcessing.set(course,auto.checked);
@@ -206,7 +207,7 @@ export async function renderVideoWorkbench(root,course){
   mirrorLabel.prepend(mirror);mirrorLabel.hidden=true;
   const top=elements('section');top.className='ce-card';
   top.append(elements('h3','加入影片與追蹤批次'),
-    elements('p','每批最多 10 支，單支最多 500 MB。轉錄在此瀏覽器進行，可切換回課頁面。關閉分頁後，檔案上傳可續傳，尚未完成的轉錄可重試。'),form);
+    elements('p','每批最多 10 支，單支最多 500 MB。不合格的檔案會逐支標示原因。'),processingInfo,form);
   form.append(wrap('本機影音檔',files),wrap('YouTube 連結',urls),autoLabel,mirrorLabel,submit,submitState,error);
   const out=elements('section');out.className='ce-card';out.append(elements('h3','批次進度'),list);
   root.replaceChildren(top,out);
@@ -217,6 +218,14 @@ export async function renderVideoWorkbench(root,course){
     try{
       const result=await call('list?course='+encodeURIComponent(course));
       mirrorLabel.hidden=!result.youtubeEnabled;
+      if(hostedProcessing.get(course)!==result.backgroundEnabled||!processingInfo.textContent){
+        hostedProcessing.set(course,result.backgroundEnabled);
+        const setting=localStorage.getItem(preference);
+        auto.checked=setting?setting==='on':!result.backgroundEnabled;
+        browserProcessing.set(course,auto.checked);
+        processingInfo.textContent=result.backgroundEnabled?'成品上傳完畢後會進入雲端轉錄佇列，可以關閉分頁。':
+          '可在此瀏覽器轉錄，或啟動獨立執行器。中斷上傳可重新選擇原檔續傳。';
+      }
       if(list.contains(document.activeElement))return;
       const signature=JSON.stringify(result.batches)+JSON.stringify([...localTasks]);
       if(displayed===signature)return;
@@ -245,11 +254,14 @@ export async function renderVideoWorkbench(root,course){
       const chosen=Array.from(files.files);
       const links=urls.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
       if(chosen.length+links.length<1||chosen.length+links.length>10)throw Error('請選擇 1 至 10 支影片。');
-      if(chosen.some(file=>file.size<1||file.size>LIMIT))throw Error('每個檔案必須大於零且不超過 500 MB。');
       const inputs=[];
       for(const file of chosen){
-        submitState.textContent='正在辨識 '+file.name+' 的檔案內容…';
-        inputs.push({title:file.name.replace(/\.[^.]+$/,'')||file.name,source:'file',name:file.name,size:file.size,fingerprint:await fingerprint(file)});
+        let digest='';
+        if(file.size>0&&file.size<=LIMIT&&/\.(mp4|m4v|mov|mkv|webm|mp3|m4a|wav)$/i.test(file.name)){
+          submitState.textContent='正在辨識 '+file.name+' 的檔案內容…';
+          digest=await fingerprint(file).catch(()=> '');
+        }
+        inputs.push({title:file.name.replace(/\.[^.]+$/,'')||file.name,source:'file',name:file.name,size:file.size,fingerprint:digest});
       }
       inputs.push(...links.map((line,i)=>{
         const separator=line.indexOf('|');
@@ -261,6 +273,7 @@ export async function renderVideoWorkbench(root,course){
       files.value='';urls.value='';submitState.textContent='批次已建立。單支影片失敗可分別重試。';
       await refresh();void drive(course);
       for(let index=0;index<chosen.length;index++){
+        if(batch.jobs[index].status!=='uploading')continue;
         try{await upload({...batch.jobs[index],course_id:course},chosen[index],inputs[index].fingerprint);}
         catch(e){error.textContent=e.message;}
       }

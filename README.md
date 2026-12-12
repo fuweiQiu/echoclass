@@ -19,7 +19,7 @@ npm start
 - 預設依字幕檢索並引用片段，不需外部 AI 金鑰。找不到足夠資料時會提示改問。
 - 教師可在支援的瀏覽器下載 Whisper 模型，在裝置上轉錄短片。也可執行 `python -m pip install -r requirements-transcription.txt` 後用 `python transcribe.py --help` 查看本機轉錄方式。
 - 設定伺服器環境變數 `GEMINI_API_KEY` 後，登入者可使用生成式回答，教師也可對已上傳的小型檔案使用伺服器轉錄。用量與費用由金鑰供應商及帳戶方案決定。
-- LINE 選用環境變數 `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`LINE_BOT_URL`。LINE Messaging API Webhook 設為本站的 `/api/line-webhook`；使用者須登入並綁定。
+- LINE 需要 `LINE_CHANNEL_SECRET` 與 `LINE_CHANNEL_ACCESS_TOKEN`。可加上 `LINE_BOT_ID`（官方帳號的 `@...`）及 `LINE_BOT_URL`（官方加好友頁）。省略 ID 時會使用 LINE 的機器人資訊端點取得。部署後，在 LINE Developers 將 Messaging API Webhook 設為本站的 `/api/line-webhook`，驗證並開啟 Webhook。由正式學生登入取得綁定碼或由正式課程掃描 QR Code。
 
 ## 部署與交付
 
@@ -40,7 +40,9 @@ npm start
 
 教師在「教材」中可一起加入本機影片與 YouTube 連結。每批最多 10 支，單支最多 500 MB。批次與分段進度保存在伺服器；上傳中斷後重新選擇原檔即可續傳。相同的 YouTube 影片識別碼在同一課程只能新增一次。學生只能看到已完成字幕索引的批次教材。
 
-預設在教師的瀏覽器下載 Whisper 模型並執行轉錄，使用支援 WebCodecs 的新版 Chrome 或 Edge。瀏覽器可在站內切換頁面；需要關閉分頁或處理長影片時，可以在自己的電腦啟動下方執行器，或匯入 SRT／VTT。播放建議使用 H.264/AAC 的 MP4，其他容器的播放與解碼視瀏覽器支援而定。
+正式站的 GitHub Actions 執行器會定期處理已上傳的影片，教師可以在上傳完成後關閉分頁。可從管理員總覽查看執行器心跳。工作透過短效 GitHub OIDC 權杖，僅授權指定存放庫、分支和工作流程操作轉錄佇列。課程檔案只在執行期間暫存，不寫入 GitHub 存放庫或工作紀錄。
+
+本機開發可在支援 WebCodecs 的 Chrome 或 Edge 啟用瀏覽器轉錄，或使用下方獨立執行器及 SRT／VTT 匯入。播放建議使用 H.264/AAC 的 MP4，其他容器的播放與解碼視瀏覽器支援而定。
 
 ```sh
 python -m pip install -r requirements-transcription.txt
@@ -49,7 +51,7 @@ python video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email
 
 背景執行器需要保持運作，預設會索取教師登入密碼並只取能管理的課程。可取消教師頁面的「使用此瀏覽器自動處理」選項，讓執行器接手。也可加上 `--once` 只處理目前排隊中的影片。
 
-如需從有權管理的 YouTube 影片讀取字幕，或將上傳的影片同步到組織頻道，請在伺服器設定 `YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET` 與 `YOUTUBE_REFRESH_TOKEN`，授權時使用 YouTube 可讀取字幕且可上傳的權限（例如 `youtube.force-ssl`）。第三方影片的字幕仍需權限，無法下載時可匯入字幕。Google 可能限制未審核 OAuth 專案上傳的影片為私人，系統收到此結果會保留站內影片並顯示同步失敗。
+如需從有權管理的 YouTube 影片讀取字幕，或將上傳的影片同步到組織頻道，先在 Google Cloud 啟用 YouTube Data API v3，使用目標頻道授權具備可上傳、讀取字幕及更新影片的範圍（例如 `youtube.force-ssl`）。將 OAuth 應用程式的 `YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET` 和離線授權取得的 `YOUTUBE_REFRESH_TOKEN` 設定到 Sites，重新部署後驗證不公開上傳與嵌入播放。第三方影片的字幕仍需權限，無法下載時可匯入字幕。
 
 ## 教材掛載、觀看與對話
 
@@ -67,3 +69,9 @@ python video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email
 課程 FAQ 只在新對話的第一個問題生效。完全相同經正規化的答案可在月額度耗盡時使用，仍會計入每日額度。高度相似由課程內的問題用語、意圖和條件判斷。有 Gemini 金鑰時，可用 `GEMINI_EMBEDDING_MODEL` 調整語意比對模型。可設定 `MONTHLY_USER_AI_TOKEN_LIMIT` 與 `MONTHLY_SITE_AI_TOKEN_LIMIT` 控制 Gemini 回答的月用量。
 
 公開示範課目前包含資料庫、統計、Python 及媒體素養，皆附原創華語短講與帶時間碼的逐字稿。
+
+## 教學短片與問題回報
+
+- 教師可在「教學管理」的「教學短片」選題。先凍結逐字稿，再用證據生成分鏡、口白及字幕。可保留舊版、依回饋生成新版、核准或放棄。沒有 Gemini 金鑰時，從凍結的原文生成腳本。可設 `SHORTS_ENABLED=false` 關閉腳本工作台。
+- 核准腳本後可上傳外部剪輯完成的短片（最多 500 MiB），確認 AI 揭露與分身使用同意。短片可先上傳到站內、預覽及審核。YouTube 頻道要使用本 README 所列 OAuth 變數，並允許不公開上傳與嵌入播放。若 OAuth 專案仍限制影片為私人，需由頻道管理者處理。成品完成 YouTube 處理且核准後，才出現在學生短片牆。若關閉處理頁，可重新開啟工作台接續同步。
+- 學生與教師可回報類別、影響程度和說明，並附最多三張 JPEG、PNG 或 WebP，每張最多 10 MiB。截圖存在 R2，只有回報人及正式管理員可讀取。管理員可篩選、更新四種處理狀態及備註，學生端可查自己的處理進度。
