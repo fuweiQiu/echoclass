@@ -48,6 +48,7 @@ class HostedProcessor(EchoClass):
         super().__init__(origin)
         self.jwt = ""
         self.expires = 0
+        self.claims = {}
         self.lock = threading.Lock()
 
     def token(self):
@@ -66,13 +67,21 @@ class HostedProcessor(EchoClass):
                 self.jwt = json.load(response)["value"]
             payload = self.jwt.split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            self.claims = claims
             self.expires = claims["exp"]
             return self.jwt
 
     def request(self, path, data=None, headers=None):
         if path.startswith("/api/manage/media/"):
             path = "/api/processor/media/" + path.rsplit("/", 1)[-1]
-        return super().request(path, data, {**(headers or {}), "Authorization": "Bearer " + self.token()})
+        jwt = self.token()
+        try:
+            return super().request(path, data, {**(headers or {}), "Authorization": "Bearer " + jwt})
+        except urllib.error.HTTPError as error:
+            if error.code == 401 and path == "/api/processor/jobs":
+                fields = ("iss","aud","repository_id","workflow_ref","job_workflow_ref","ref","event_name","iat","nbf","exp")
+                print("OIDC claim diagnostics: " + json.dumps({field:self.claims.get(field) for field in fields}),flush=True)
+            raise
 
     def jobs(self, action, data=None):
         return self.api("/api/processor/job/" + action, data)
