@@ -492,7 +492,7 @@ test('mixed media validation stays per item and signed background work commits c
   for(const claims of [{aud:'other'},{event_name:'pull_request'},{workflow_ref:'another'},{repository_id:'12344'},{exp:1}]){
     assert.equal((await request('/api/processor/jobs',{headers:{authorization:'Bearer '+jwt(claims)}})).status,401);
   }
-  const headers={authorization:'Bearer '+jwt()};
+  const headers={'x-echo-processor-token':jwt()};
   const askWorker=(path,body,extras)=>request('/api/processor/'+path,{headers:{...headers,...extras},body});
   assert.deepEqual((await askWorker('jobs')).data.jobs.map(x=>x.action),['process','process']);
   const claim=await askWorker('job/claim',{id:job.id});

@@ -57,7 +57,9 @@ async function heartbeat(db,state){
 export async function processorAPI(req,env,path){
   if(!processorEnabled(env))return json({error:'背景轉錄尚未啟用。'},503);
   const match=/^Bearer (\S+)$/i.exec(req.headers.get('Authorization')??'');
-  if(!await verifyProcessorToken(env,match?.[1]))return json({error:'背景轉錄權杖無效。'},401);
+  const token=req.headers.get('X-Echo-Processor-Token')??match?.[1];
+  if(!token)return json({code:'PROCESSOR_TOKEN_REQUIRED',error:'請提供背景轉錄權杖。'},401);
+  if(!await verifyProcessorToken(env,token))return json({code:'PROCESSOR_TOKEN_INVALID',error:'背景轉錄權杖無效。'},401);
   const db=env.DB;
   if(path==='/api/processor/jobs'&&req.method==='GET'){
     const jobs=await pendingVideoJobs(env);

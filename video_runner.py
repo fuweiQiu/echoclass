@@ -48,7 +48,6 @@ class HostedProcessor(EchoClass):
         super().__init__(origin)
         self.jwt = ""
         self.expires = 0
-        self.claims = {}
         self.lock = threading.Lock()
 
     def token(self):
@@ -67,7 +66,6 @@ class HostedProcessor(EchoClass):
                 self.jwt = json.load(response)["value"]
             payload = self.jwt.split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-            self.claims = claims
             self.expires = claims["exp"]
             return self.jwt
 
@@ -76,11 +74,15 @@ class HostedProcessor(EchoClass):
             path = "/api/processor/media/" + path.rsplit("/", 1)[-1]
         jwt = self.token()
         try:
-            return super().request(path, data, {**(headers or {}), "Authorization": "Bearer " + jwt})
+            return super().request(path, data, {**(headers or {}), "X-Echo-Processor-Token": jwt})
         except urllib.error.HTTPError as error:
             if error.code == 401 and path == "/api/processor/jobs":
-                fields = ("iss","aud","repository_id","workflow_ref","job_workflow_ref","ref","event_name","iat","nbf","exp")
-                print("OIDC claim diagnostics: " + json.dumps({field:self.claims.get(field) for field in fields}),flush=True)
+                try:
+                    code=json.load(error).get("code")
+                except (ValueError, AttributeError):
+                    code=None
+                print("OIDC rejected by the Site: " +
+                    (code if code in ("PROCESSOR_TOKEN_REQUIRED","PROCESSOR_TOKEN_INVALID") else "upstream authorization"),flush=True)
             raise
 
     def jobs(self, action, data=None):
