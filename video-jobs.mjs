@@ -5,7 +5,7 @@ import {authorizedCaptions,beginMirror,mirrorPart,youtubeEnabled,youtubeId,youtu
 
 export const CHUNK=8*1024*1024;
 export const LIMIT=500*1024*1024;
-export const processorEnabled=env=>Boolean(env.VIDEO_RUNNER_REPOSITORY_ID&&env.VIDEO_RUNNER_WORKFLOW_REF);
+export const processorEnabled=env=>/^[a-f0-9]{64}$/.test(env.VIDEO_RUNNER_SECRET??'');
 const LEASE_MS=120000;
 const formats={
   mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',mkv:'video/x-matroska',

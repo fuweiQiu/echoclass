@@ -1,7 +1,6 @@
 """Process queued EchoClass videos with faster-whisper on an authorized machine."""
 
 import argparse
-import base64
 import getpass
 import http.cookiejar
 import json
@@ -46,44 +45,12 @@ class EchoClass:
 class HostedProcessor(EchoClass):
     def __init__(self, origin):
         super().__init__(origin)
-        self.jwt = ""
-        self.expires = 0
-        self.lock = threading.Lock()
-
-    def token(self):
-        with self.lock:
-            if self.expires > time.time() + 45:
-                return self.jwt
-            endpoint = urllib.parse.urlparse(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
-            args = urllib.parse.parse_qsl(endpoint.query)
-            args.append(("audience", "urn:echoclass:video-processor"))
-            url = endpoint._replace(query=urllib.parse.urlencode(args)).geturl()
-            request = urllib.request.Request(url, headers={
-                "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
-                "Accept": "application/json",
-            })
-            with urllib.request.urlopen(request, timeout=20) as response:
-                self.jwt = json.load(response)["value"]
-            payload = self.jwt.split(".")[1]
-            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-            self.expires = claims["exp"]
-            return self.jwt
+        self.secret = os.environ["VIDEO_RUNNER_SECRET"]
 
     def request(self, path, data=None, headers=None):
         if path.startswith("/api/manage/media/"):
             path = "/api/processor/media/" + path.rsplit("/", 1)[-1]
-        jwt = self.token()
-        try:
-            return super().request(path, data, {**(headers or {}), "X-Echo-Processor-Token": jwt})
-        except urllib.error.HTTPError as error:
-            if error.code == 401 and path == "/api/processor/jobs":
-                try:
-                    code=json.load(error).get("code")
-                except (ValueError, AttributeError):
-                    code=None
-                print("OIDC rejected by the Site: " +
-                    (code if code in ("PROCESSOR_TOKEN_REQUIRED","PROCESSOR_TOKEN_INVALID") else "upstream authorization"),flush=True)
-            raise
+        return super().request(path, data, {**(headers or {}), "X-Echo-Processor-Token": self.secret})
 
     def jobs(self, action, data=None):
         return self.api("/api/processor/job/" + action, data)

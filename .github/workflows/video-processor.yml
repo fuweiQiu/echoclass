@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: echo-production-video
@@ -24,6 +23,7 @@ jobs:
     timeout-minutes: 45
     env:
       ECHO_ORIGIN: https://echoclass-study-1217.qiu1013.chatgpt.site
+      VIDEO_RUNNER_SECRET: ${{ secrets.VIDEO_RUNNER_SECRET }}
     steps:
       - uses: actions/checkout@v6
         with:

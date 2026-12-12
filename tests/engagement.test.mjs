@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash,createHmac,generateKeyPairSync,randomUUID,sign} from 'node:crypto';
+import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync,readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
@@ -452,7 +452,7 @@ test('revoked registrations retain history, clear LINE scope, and can be reactiv
   assert.equal((await history(teacher)).data.items.length,2);
 });
 
-test('mixed media validation stays per item and signed background work commits captions once',async t=>{
+test('mixed media validation stays per item and scoped background work commits captions once',async t=>{
   const {db,env,request,signIn}=await classroom(t);
   const teacher=await signIn('teacher');
   const course_id='course-2',id=randomUUID(),route='/api/manage/video-jobs/';
@@ -471,28 +471,11 @@ test('mixed media validation stays per item and signed background work commits c
   assert.equal((await request(route+'list?course='+course_id,{user:teacher})).data.backgroundEnabled,false);
   assert.equal((await request('/api/processor/jobs')).status,503);
 
-  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
-  const jwk={...publicKey.export({format:'jwk'}),kid:'test-key',alg:'RS256'};
-  const prev=globalThis.fetch;
-  t.after(()=>{globalThis.fetch=prev;});
-  globalThis.fetch=async url=>{
-    assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');
-    return Response.json({keys:[jwk]});
-  };
-  const workflow='owner/example/.github/workflows/video-processor.yml@refs/heads/main';
-  Object.assign(env,{VIDEO_RUNNER_REPOSITORY_ID:'12345',VIDEO_RUNNER_WORKFLOW_REF:workflow});
-  const jwt=(claims={})=>{
-    const now=Math.floor(Date.now()/1000);
-    const enc=object=>Buffer.from(JSON.stringify(object)).toString('base64url');
-    const token=enc({alg:'RS256',kid:'test-key'})+'.'+enc({iss:'https://token.actions.githubusercontent.com',
-      aud:'urn:echoclass:video-processor',repository_id:'12345',workflow_ref:workflow,ref:'refs/heads/main',
-      event_name:'schedule',iat:now,exp:now+300,...claims});
-    return token+'.'+sign('sha256',Buffer.from(token),privateKey).toString('base64url');
-  };
-  for(const claims of [{aud:'other'},{event_name:'pull_request'},{workflow_ref:'another'},{repository_id:'12344'},{exp:1}]){
-    assert.equal((await request('/api/processor/jobs',{headers:{authorization:'Bearer '+jwt(claims)}})).status,401);
-  }
-  const headers={'x-echo-processor-token':jwt()};
+  env.VIDEO_RUNNER_SECRET=randomBytes(32).toString('hex');
+  assert.equal((await request('/api/processor/jobs')).status,401);
+  assert.equal((await request('/api/processor/jobs',{headers:{'x-echo-processor-token':randomBytes(32).toString('hex')}})).status,401);
+  assert.equal((await request('/api/processor/jobs',{user:teacher})).status,401);
+  const headers={'x-echo-processor-token':env.VIDEO_RUNNER_SECRET};
   const askWorker=(path,body,extras)=>request('/api/processor/'+path,{headers:{...headers,...extras},body});
   assert.deepEqual((await askWorker('jobs')).data.jobs.map(x=>x.action),['process','process']);
   const claim=await askWorker('job/claim',{id:job.id});
@@ -513,7 +496,7 @@ test('mixed media validation stays per item and signed background work commits c
 test('admin health uses real provider probes, exposes failures and restricts access',async t=>{
   const {db,env,request,signIn}=await classroom(t);
   const admin=await signIn('admin'),teacher=await signIn('teacher');
-  Object.assign(env,{VIDEO_RUNNER_REPOSITORY_ID:'12345',VIDEO_RUNNER_WORKFLOW_REF:'branch',GEMINI_API_KEY:'test-key',
+  Object.assign(env,{VIDEO_RUNNER_SECRET:randomBytes(32).toString('hex'),GEMINI_API_KEY:'test-key',
     YOUTUBE_CLIENT_ID:'test',YOUTUBE_CLIENT_SECRET:'test',YOUTUBE_REFRESH_TOKEN:'test'});
   db.prepare("INSERT INTO video_processor_health VALUES('github',?,'setup_failed')").run(Date.now());
   const prev=globalThis.fetch;
