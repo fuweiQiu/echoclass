@@ -112,7 +112,7 @@ export function trackPlayback(area,course,video,updated,warn,ended){
 
 const guestChats=new Map();
 const remember=new Map();
-export function mountChat(root,{course,signedIn,api,onSource}){
+export function mountChat(root,{course,signedIn,api,onSource,shareControl}){
  const header=make('div'),menu=make('select'),newChat=make('button','新對話'),older=make('button','載入更早的訊息');
  const list=root.querySelector('#chat'),form=root.querySelector('#ask'),status=root.querySelector('#askStatus'),field=form.elements.question;
  const counter=make('small','0 / 50');counter.className='hint';counter.setAttribute('aria-hidden','true');field.after(counter);
@@ -179,7 +179,9 @@ export function mountChat(root,{course,signedIn,api,onSource}){
       ...evidence.slice(2).map((entry,i)=>evidenceCard(entry,i+2)));
     refs.append(more);
    }
-   article.append(refs);return article;
+   article.append(refs);
+   if(shareControl&&message.state==='completed')article.append(shareControl(message));
+   return article;
   });
   list.replaceChildren(...rows);
  }

@@ -16,7 +16,7 @@ import {youtubeURL} from './youtube.mjs';
 import {processorAPI} from './video-processor.mjs';
 import {healthAPI} from './service-health.mjs';
 import {quizAPI,videoQuizStates} from './quizzes.mjs';
-import {studentQuestionShares} from './question-feedback.mjs';
+import {questionSharingAvailability,studentQuestionShares} from './question-feedback.mjs';
 import {publishedLearningMap} from './learning-map.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
@@ -85,7 +85,8 @@ async function application(req,env,ctx){
   const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
   return json({course:await first(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE id=?",course),videos,
     shorts:clips.map(clip=>({...clip,url:youtubeURL(clip.youtube_id)})),
-    ...await watchState(db,user,course),quiz:await videoQuizStates(db,user,course),learningMap:await publishedLearningMap(db,course)});
+    ...await watchState(db,user,course),quiz:await videoQuizStates(db,user,course),learningMap:await publishedLearningMap(db,course),
+    questionSharing:await questionSharingAvailability(db,course,user)});
  }
  if(p==='/api/progress'&&req.method==='POST')return json(await reportViewing(db,user?.role==='student'?user:null,course,body));
  if((p==='/api/conversations'&&['GET','POST'].includes(req.method))||(p==='/api/conversation'&&req.method==='GET')||(p==='/api/ask'&&req.method==='POST'))

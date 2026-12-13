@@ -330,8 +330,8 @@
     const d=state.data, course=state.course;
     const signedIn=!!state.user&&!state.user.demo;
     const tracked=signedIn&&state.user.role==="student";
-    const [{mountChat,trackPlayback},quizModule]=await Promise.all([
-      import("/learning-ui.js"),tracked?import("/quiz-ui.js"):null
+    const [{mountChat,trackPlayback},quizModule,feedbackModule]=await Promise.all([
+      import("/learning-ui.js"),tracked?import("/quiz-ui.js"):null,tracked?import("/feedback-ui.js"):null
     ]);
     if(!root.isConnected||d!==state.data)return;
     const example={"demo":"主鍵和外鍵有什麼差別？","demo-statistics":"中位數是什麼？","demo-python":"字典怎麼用？","demo-media":"如何交叉查證？"}[course.id];
@@ -341,9 +341,9 @@
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
       (d.learningMap?'<section class="panel"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
       (tracked?'<section class="panel" id="courseQuiz" hidden><div class="split"><div><h2>影片小測驗</h2><p class="hint" id="quizState" aria-live="polite"></p></div><button type="button" class="smallbutton" id="quizOpen"></button></div></section>':'')+
-      '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
-      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div>'+
-      (tracked&&!course.public_demo?'<div id="questionSharing"></div>':'')+'</section></div>'+
+      '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p>'+
+      (tracked?'<div id="questionSharing"></div>':'')+'<div id="chat" class="chat" aria-live="polite"></div>'+
+      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
       '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
       (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
        (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
@@ -432,17 +432,16 @@
       area.scrollIntoView({behavior:"smooth",block:"center"});
       return true;
     }
-    stopChat=mountChat(root,{course:course.id,signedIn,api,onSource(source){
+    const shareControl=feedbackModule?.createQuestionShareControls(root,{course:course.id,api,available:d.questionSharing?.available});
+    stopChat=mountChat(root,{course:course.id,signedIn,api,shareControl,onSource(source){
       if(!onSource(source))tell(root.querySelector("#askStatus"),"這段引用的來源影片已下架。",true);
     }});
     const map=root.querySelector("#learningMap");
     if(map)void import("/learning-map-ui.js").then(({renderLearningMap})=>{
       if(map.isConnected)renderLearningMap(map,d.learningMap,d.videos,item=>onSource({video_id:item.videoId,start:item.start}));
     }).catch(()=>{if(map.isConnected)map.textContent="暫時無法載入學習地圖。";});
-    const sharing=root.querySelector("#questionSharing");
-    if(sharing)void import("/feedback-ui.js").then(({mountStudentQuestionSharing})=>
-      mountStudentQuestionSharing(sharing,{api,course:course.id})).catch(()=>{
-      if(sharing.isConnected)sharing.textContent="暫時無法載入提問分享。";
+    if(shareControl)feedbackModule.mountStudentQuestionSharing(root.querySelector("#questionSharing"),{
+      api,course:course.id,shareControl,reason:d.questionSharing?.available?"":d.questionSharing?.reason
     });
     const shorts=root.querySelector("#shorts");
     const wall="#shorts/"+encodeURIComponent(course.id);

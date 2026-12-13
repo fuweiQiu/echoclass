@@ -34,8 +34,9 @@ function conversationList(db,user,course){
 async function conversationMessages(db,id,course,before){
  await expireTurns(db,id);
  const visible=new Set((await all(db,visibleVideosSQL,course)).map(v=>v.id));
- const rows=await all(db,`SELECT * FROM (SELECT t.rowid cursor,t.id,t.question,t.state,t.error,t.error_code,t.created_at,q.answer,q.sources,q.answer_meta
-  FROM qa_turns t LEFT JOIN questions q ON q.id=t.id
+ const rows=await all(db,`SELECT * FROM (SELECT t.rowid cursor,t.id,t.question,t.state,t.error,t.error_code,t.created_at,
+  q.answer,q.sources,q.answer_meta,s.question_id IS NOT NULL shared
+  FROM qa_turns t LEFT JOIN questions q ON q.id=t.id LEFT JOIN question_shares s ON s.question_id=q.id
   WHERE t.conversation_id=? AND t.rowid<? ORDER BY t.rowid DESC LIMIT 41) ORDER BY cursor`,id,before);
  const hasMore=rows.length>40;
  if(hasMore)rows.shift();
@@ -50,9 +51,11 @@ async function createConversation(db,user,course,title='新對話'){
 }
 async function resolvedAnswer(db,id,state,course){
  if(state==='pending')return {id,state};
- const q=await first(db,'SELECT answer,sources,answer_meta FROM questions WHERE id=?',id);
+ const q=await first(db,`SELECT q.answer,q.sources,q.answer_meta,s.question_id IS NOT NULL shared
+  FROM questions q LEFT JOIN question_shares s ON s.question_id=q.id WHERE q.id=?`,id);
  const scope=new Set((await all(db,visibleVideosSQL,course)).map(v=>v.id));
- return {id,state,answer:q?.answer||'',...parseMeta(q?.answer_meta,q?.sources),sources:parseSources(q?.sources).map(s=>scope.has(s.video_id)?s:{video_id:s.video_id,title:s.title,removed:true})};
+ return {id,state,answer:q?.answer||'',shared:Boolean(q?.shared),...parseMeta(q?.answer_meta,q?.sources),
+  sources:parseSources(q?.sources).map(s=>scope.has(s.video_id)?s:{video_id:s.video_id,title:s.title,removed:true})};
 }
 export async function chatAPI(env,user,course,path,body,params){
  const db=env.DB;

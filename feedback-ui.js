@@ -23,34 +23,59 @@ function message(status,text,error=false){
 }
 const date=iso=>iso?.slice(0,10)??'';
 
-export function mountStudentQuestionSharing(root,{api,course}){
+export function createQuestionShareControls(classroom,{api,course,available}){
+  const states=new Map(),inFlight=new Set(),path='/api/question-sharing';
+  return item=>{
+    const row=node('div',undefined,'question-share-actions');
+    row.dataset.shareFor=item.id;
+    const label=node('span',undefined,'hint');
+    const status=statusNode();
+    const toggle=button('分享給老師',async()=>{
+      if(inFlight.has(item.id))return;
+      inFlight.add(item.id);
+      refreshAll();
+      try{
+        const result=await api(path,{course_id:course,id:item.id,shared:!shared()});
+        states.set(item.id,result.shared);
+        message(status,result.shared?'已分享給授課教師。':'已收回這則提問。');
+      }catch(error){message(status,error.message,true);}
+      finally{
+        inFlight.delete(item.id);
+        refreshAll();
+      }
+    });
+    const shared=()=>states.get(item.id)??Boolean(item.shared);
+    const refreshAll=()=>classroom.querySelectorAll('[data-share-for="'+CSS.escape(item.id)+'"]').forEach(control=>
+      control.dispatchEvent(new Event('share-state')));
+    function refresh(){
+      const active=shared();
+      label.textContent=active?'已分享':'私人';
+      toggle.textContent=active?'收回分享':'分享給老師';
+      toggle.disabled=inFlight.has(item.id)||(!active&&!available);
+    }
+    row.addEventListener('share-state',refresh);
+    row.append(label,toggle,status);
+    refresh();
+    return row;
+  };
+}
+
+export function mountStudentQuestionSharing(root,{api,course,shareControl,reason}){
   if(!root.isConnected)return;
   const panel=node('details');
   const status=statusNode(),content=node('div',undefined,'question-share-list');
   const path='/api/question-sharing';
   panel.append(node('summary','我的提問分享'),
     node('p','每則提問預設為私人。分享後，授課教師可看題目，AI 也可用它整理教學建議。','hint'),status,content);
+  if(reason)root.append(node('p',reason,'hint'));
   root.append(panel);
   let items=[],next=null,busy=false;
   function render(){
     const lines=items.map(item=>{
       const row=node('div',undefined,'question-share-row');
-      const label=node('span',item.shared?'已分享':'私人','hint');
-      const toggle=button(item.shared?'收回分享':'分享給老師',async()=>{
-        toggle.disabled=true;
-        try{
-          const result=await api(path,{course_id:course,id:item.id,shared:!item.shared});
-          item.shared=result.shared;
-          render();
-          content.querySelector('[data-question="'+CSS.escape(item.id)+'"]')?.focus();
-          message(status,result.shared?'已分享給授課教師。':'已收回這則提問。');
-        }catch(error){message(status,error.message,true);}
-        finally{toggle.disabled=false;}
-      });
-      toggle.dataset.question=item.id;
       const details=node('div');
       details.append(node('strong',item.question),node('p',item.channel+' · '+date(item.created_at),'hint'));
-      row.append(details,label,toggle);
+      row.append(details,shareControl(item));
       return row;
     });
     content.replaceChildren(...(lines.length?lines:[node('p','目前沒有提問紀錄。','hint')]));

@@ -22,6 +22,17 @@ export const sharedQuestionScope=`FROM question_shares sh JOIN questions q ON q.
   JOIN courses c ON c.id=q.course_id AND c.teacher_id=sh.teacher_id AND c.published=1
   WHERE q.course_id=? AND sh.teacher_id=?`;
 
+export async function questionSharingAvailability(db,course,user){
+  if(user?.role!=='student')return null;
+  const recipient=await first(db,`SELECT c.teacher_id, t.id recipient FROM courses c
+    LEFT JOIN users t ON t.id=c.teacher_id AND t.role='teacher' AND t.disabled=0
+    WHERE c.id=?`,course);
+  if(recipient?.recipient)return {available:true,reason:null};
+  return {available:false,reason:recipient?.teacher_id==='system'?
+    '公開示範課沒有授課教師，提問仍會保存在你的紀錄。':
+    '這門課目前沒有可接收分享的授課教師。'};
+}
+
 export async function studentQuestionShares(env,user,course,body,params){
   if(user?.role!=='student')fail(403,'請以正式學生帳號登入。');
   const db=env.DB;

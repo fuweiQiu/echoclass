@@ -23,7 +23,8 @@ const studentCourses=`WITH quizzes AS (
   WHERE c.published=1 AND (en.user_id IS NOT NULL OR (c.teacher_id='system' AND
     (p.video_id IS NOT NULL OR q.passed IS NOT NULL))) GROUP BY c.id,c.title ORDER BY c.title`;
 const studentQuestionScope=`FROM questions q JOIN courses c ON c.id=q.course_id
-  JOIN enrollments en ON en.course_id=c.id AND en.user_id=q.user_id WHERE q.user_id=? AND c.published=1`;
+  WHERE q.user_id=? AND (c.teacher_id='system' OR (c.published=1 AND EXISTS(
+    SELECT 1 FROM enrollments en WHERE en.course_id=c.id AND en.user_id=q.user_id)))`;
 
 async function studentDashboard(db,user){
   const [courses,stats,recent,resume]=await Promise.all([

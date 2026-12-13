@@ -855,3 +855,34 @@ test('course maps validate JSON dependencies and course scope, and only publish 
   const final=await change({action:'publish',revision:3});
   assert.deepEqual((await readClassroom()).data.learningMap,final.data.draft);
 });
+
+test('formal students keep public demo questions in the dashboard and can see why sharing needs an instructor',async t=>{
+  const {db,request,signIn}=await classroom(t);
+  const student=await signIn('student'),other=await signIn('second');
+  const course='demo-student-history',visibleQuestion='中位數如何計算？';
+  db.prepare("INSERT INTO courses VALUES(?,?,'','system',1)").run(course,'公開統計示範');
+  db.prepare("INSERT INTO videos(id,course_id,title,url) VALUES('demo-history-video',?,'中位數','/demo.mp4')").run(course);
+  db.prepare("INSERT INTO segments VALUES('demo-history-cue','demo-history-video',12,24,'中位數是把資料排序後位在中間的數值。')").run();
+  const ask=await request('/api/ask',{user:student,body:{course_id:course,question:visibleQuestion}});
+  assert.equal(ask.status,200);
+  assert.equal(ask.data.state,'completed');
+  const dashboard=await request('/api/dashboard',{user:student});
+  assert.ok(dashboard.data.recent.some(item=>item.course_id===course&&item.question===visibleQuestion));
+  assert.ok(dashboard.data.recent.some(item=>item.course_id==='course-2'));
+  assert.equal(dashboard.data.stats.questions,2);
+  assert.deepEqual((await request('/api/dashboard',{user:other})).data.recent,[]);
+  const demo=await request('/api/course?id='+course,{user:student});
+  assert.equal(demo.data.questionSharing.available,false);
+  assert.match(demo.data.questionSharing.reason,/公開示範課沒有授課教師/);
+  assert.equal((await request('/api/question-sharing?course_id='+course,{user:student})).data.items[0].id,ask.data.id);
+  assert.equal((await request('/api/question-sharing',{user:student,body:{course_id:course,id:ask.data.id,shared:true}})).status,409);
+  const formal=await request('/api/course?id=course-2',{user:student});
+  assert.deepEqual(formal.data.questionSharing,{available:true,reason:null});
+  const real=await request('/api/ask',{user:student,body:{course_id:'course-2',question:'中位數是什麼？'}});
+  const share=await request('/api/question-sharing',{user:student,body:{course_id:'course-2',id:real.data.id,shared:true}});
+  assert.equal(share.data.shared,true);
+  const history=await request('/api/conversation?course_id=course-2&id='+real.data.conversation_id,{user:student});
+  assert.ok(history.data.messages.find(message=>message.id===real.data.id).shared);
+  const recall=await request('/api/question-sharing',{user:student,body:{course_id:'course-2',id:real.data.id,shared:false}});
+  assert.equal(recall.data.shared,false);
+});
