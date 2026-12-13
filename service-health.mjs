@@ -2,6 +2,7 @@ import {json,resetEnabled} from './accounts.mjs';
 import {lineEnabled} from './line.mjs';
 import {processorEnabled} from './video-jobs.mjs';
 import {youtubeChannelReady,youtubeEnabled} from './youtube.mjs';
+import {embeddingModel,generationModel} from './semantic-index.mjs';
 
 const recent=25*60*1000;
 const cached=new WeakMap();
@@ -25,11 +26,14 @@ function integrations(env,origin){
   const aiName='AI 問答',lineName='LINE 助教',youtubeName='YouTube 自動上傳';
   const promise=Promise.all([
     env.GEMINI_API_KEY?checked(aiName,async()=>{
-      const model=env.GEMINI_MODEL||'gemini-2.5-flash';
-      const data=await endpoint('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model),
-        {'x-goog-api-key':env.GEMINI_API_KEY});
-      return data.supportedGenerationMethods?.includes('generateContent')?
-        result(aiName,'ok','Gemini 模型可使用'):result(aiName,'error','已設定的模型不支援問答生成');
+      const modelEndpoint='https://generativelanguage.googleapis.com/v1beta/models/';
+      const headers={'x-goog-api-key':env.GEMINI_API_KEY};
+      const [generation,embedding]=await Promise.all([
+        endpoint(modelEndpoint+encodeURIComponent(generationModel(env)),headers),
+        endpoint(modelEndpoint+encodeURIComponent(embeddingModel(env)),headers)
+      ]);
+      return generation.supportedGenerationMethods?.includes('generateContent')&&embedding.supportedGenerationMethods?.includes('embedContent')?
+        result(aiName,'ok','已讀取 Gemini 生成與向量模型'):result(aiName,'error','Gemini 模型缺少生成或向量檢索能力');
     }):result(aiName,'ok','使用教材原文檢索'),
     lineEnabled(env)?checked(lineName,async()=>{
       const headers={authorization:'Bearer '+env.LINE_CHANNEL_ACCESS_TOKEN};

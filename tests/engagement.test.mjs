@@ -27,7 +27,7 @@ async function classroom(t){
   t.after(()=>db.close());
   const migration=new URL('../drizzle/',import.meta.url);
   const files=readdirSync(migration).filter(file=>file.endsWith('.sql')).sort();
-  for(const file of files.slice(0,-1))db.exec(readFileSync(new URL(file,migration),'utf8'));
+  for(const file of files.filter(file=>file<'0008_operational_parity.sql'))db.exec(readFileSync(new URL(file,migration),'utf8'));
   const hash=await credential(password);
   for(const [id,email] of Object.entries(accounts)){
     const role=id==='admin'?'admin':['teacher','stranger'].includes(id)?'teacher':'student';
@@ -44,7 +44,7 @@ async function classroom(t){
   }
   db.prepare("INSERT INTO questions(id,user_id,course_id,question,answer,sources) VALUES('legacy-q','student','course-2','中位數','教材',?)")
     .run(JSON.stringify([{video_id:'vid-2'}]));
-  db.exec(readFileSync(new URL(files.at(-1),migration),'utf8'));
+  for(const file of files.filter(file=>file>='0008_operational_parity.sql'))db.exec(readFileSync(new URL(file,migration),'utf8'));
   function statement(query,args=[]){
     const sql=db.prepare(query);
     return {bind:(...values)=>statement(query,values),first:()=>sql.get(...args)??null,
@@ -523,4 +523,126 @@ test('admin health uses real provider probes, exposes failures and restricts acc
   assert.equal(states['AI 問答'],'error');
   assert.equal(states['語音轉文字'],'error');
   assert.ok(called.some(path=>path.endsWith('/channels')));
+});
+
+test('semantic QA finds a paraphrase only in the selected course and verifies every generated claim',async t=>{
+  const {db,env,request,signIn}=await classroom(t);
+  const student=await signIn('student');
+  env.GEMINI_API_KEY='mock-gemini';
+  env.DAILY_QUESTION_LIMIT='12';
+  const median='中位數是把資料排序後位在中間的數值。';
+  const even='資料為偶數筆時，取中央兩筆的平均值。';
+  db.prepare("INSERT INTO segments VALUES('median-even','vid-2',42,56,?)").run(even);
+  db.prepare("UPDATE segments SET text=? WHERE id='segment-7'").run('其他課程的私人教材');
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  const vector=(index,length=768)=>Array.from({length},(_,i)=>Number(i===index));
+  const indexed=[],queries=[],drafts=[],reviews=[];
+  const paraphrase='如何找出一串觀測結果的典型位置？';
+  const summary='先將觀測值依序排列，以最中央的位置代表這組資料。';
+  let mode='grounded';
+  const output=value=>Response.json({usageMetadata:{totalTokenCount:120},
+    candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(value)}]}}]});
+  globalThis.fetch=async (url,options)=>{
+    const payload=JSON.parse(options.body);
+    assert.equal(options.headers['x-goog-api-key'],'mock-gemini');
+    if(url.endsWith(':batchEmbedContents')){
+      const texts=payload.requests.map(item=>{
+        assert.equal(item.taskType,'RETRIEVAL_DOCUMENT');
+        assert.equal(item.outputDimensionality,768);
+        return item.content.parts[0].text;
+      });
+      indexed.push(...texts);
+      return Response.json({embeddings:texts.map(text=>({values:vector(text===median||text===even?0:1)}))});
+    }
+    if(url.endsWith(':embedContent')){
+      const query=payload.content.parts[0].text;
+      if(payload.taskType==='SEMANTIC_SIMILARITY')return Response.json({embedding:{values:vector(0,128)}});
+      assert.equal(payload.taskType,'RETRIEVAL_QUERY');
+      queries.push(query);
+      if(query.includes('服務測試'))return new Response(null,{status:503});
+      return Response.json({embedding:{values:vector(query.includes('火山')?1:0)}});
+    }
+    assert.ok(url.endsWith(':generateContent'));
+    const input=JSON.parse(payload.contents[0].parts[0].text);
+    if(input.passages){
+      drafts.push(input);
+      const n=input.passages.find(row=>row.text===median).n;
+      const second=input.passages.find(row=>row.text===even).n;
+      if(mode==='fabricated')return output({status:'answered',claims:[{text:summary,sources:[{n,quote:'逐字稿未出現的內容'}]}]});
+      const text=mode==='unsupported'?'平均數一定等於中位數。':summary;
+      return output({status:'answered',claims:[
+        {text,sources:[{n,quote:median}]},
+        {text:'若筆數為雙數，則把中間兩筆相加後除以二。',sources:[{n:second,quote:even}]}
+      ]});
+    }
+    reviews.push(input);
+    return output({supported:mode!=='unsupported'});
+  };
+  const ask=(question,course_id='course-2',extra={})=>request('/api/ask',{user:student,body:{course_id,question,...extra}});
+  delete env.GEMINI_API_KEY;
+  assert.equal((await ask(paraphrase)).data.status,'no_match');
+  env.GEMINI_API_KEY='mock-gemini';
+  const chat=(await request('/api/conversations',{user:student,body:{course_id:'course-2'}})).data.id;
+  const winner=(await ask(paraphrase,'course-2',{conversation_id:chat})).data;
+  assert.equal(winner.status,'answered');
+  assert.equal(winner.mode,'gemini');
+  assert.equal(winner.retrieval,'semantic');
+  assert.match(winner.answer,/代表這組資料。〔1〕/);
+  assert.match(winner.answer,/相加後除以二。〔2〕/);
+  assert.deepEqual(winner.sources.map(s=>[s.video_id,s.start,s.end,s.excerpt]),[['vid-2',23,41,median],['vid-2',42,56,even]]);
+  assert.deepEqual(indexed.sort(),[median,even].sort());
+  assert.deepEqual(reviews[0].claims[1].quotes,[even]);
+  const history=(await request('/api/conversation?course_id=course-2&id='+chat,{user:student})).data.messages;
+  assert.equal(history[0].mode,'gemini');
+  assert.equal(history[0].sources[0].start,23);
+  const followup=await ask('那它怎麼找？','course-2',{conversation_id:chat});
+  assert.equal(followup.data.status,'answered');
+  assert.equal(queries.at(-1),paraphrase+' 那它怎麼找？');
+  assert.deepEqual(drafts.at(-1).previous,[paraphrase]);
+  const refused=await ask('火山為什麼會噴發？','course-2',{conversation_id:chat});
+  assert.equal(refused.data.code,'NO_RELEVANT_EVIDENCE');
+  assert.deepEqual(refused.data.sources,[]);
+  assert.equal(drafts.length,2);
+  assert.deepEqual(drafts.flatMap(d=>d.passages.map(p=>p.text)),[even,median,even,median]);
+  assert.equal((await ask('服務測試','course-2',{conversation_id:chat})).data.code,'QA_RETRIEVAL_FAILED');
+  assert.equal((await ask(paraphrase,'course-1')).data.code,'NO_INDEX');
+  assert.equal((await ask(paraphrase,'course-7')).status,403);
+
+  mode='unsupported';
+  const rejected=(await ask('中位數怎麼找？','course-2',{conversation_id:chat})).data;
+  assert.equal(rejected.status,'no_match');
+  assert.deepEqual(rejected.sources,[]);
+  mode='fabricated';
+  const badCitation=(await ask('中位數如何計算？','course-2',{conversation_id:chat})).data;
+  assert.equal(badCitation.code,'QA_SERVICE_FAILED');
+  assert.deepEqual(badCitation.sources,[]);
+  assert.equal(reviews.length,3);
+});
+
+test('the authorized background worker indexes existing cues and invalidates edited or removed vectors',async t=>{
+  const {db,env,request}=await classroom(t);
+  env.GEMINI_API_KEY='mock-gemini';
+  env.VIDEO_RUNNER_SECRET=randomBytes(32).toString('hex');
+  const headers={'X-Echo-Processor-Token':env.VIDEO_RUNNER_SECRET};
+  const job='/api/processor/index-embeddings';
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  let malformed=false;
+  globalThis.fetch=async (url,options)=>{
+    assert.ok(url.endsWith(':batchEmbedContents'));
+    const {requests}=JSON.parse(options.body);
+    return Response.json({embeddings:requests.map(()=>({values:Array.from({length:malformed?1:768},()=>1)}))});
+  };
+  assert.equal((await request(job,{body:{}})).status,401);
+  assert.equal((await request('/api/processor/jobs',{headers})).data.embeddingPending,true);
+  assert.deepEqual((await request(job,{headers,body:{}})).data,{indexed:6,pending:false});
+  assert.deepEqual((await request(job,{headers,body:{}})).data,{indexed:0,pending:false});
+  db.exec("UPDATE segments SET text='新版字幕' WHERE id='segment-2'; DELETE FROM segments WHERE id='segment-3';");
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM segment_embeddings').get().n,4);
+  malformed=true;
+  assert.equal((await request(job,{headers,body:{}})).status,503);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM segment_embeddings').get().n,4);
+  malformed=false;
+  assert.deepEqual((await request(job,{headers,body:{}})).data,{indexed:1,pending:false});
 });

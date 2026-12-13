@@ -158,7 +158,8 @@ export function mountChat(root,{course,signedIn,api,onSource}){
    if(message.state==='failed')text.className='error';
    if(message.state==='completed'){
     const tag=make('p',message.status==='no_match'?'教材證據不足':message.cached?
-      (message.match==='similar'?'引用相似常見問題的答案':'引用已核對的常見問題答案'):'找到教材依據');
+      (message.match==='similar'?'引用相似常見問題的答案':'引用已核對的常見問題答案'):
+      message.mode==='gemini'?'AI 依教材整理':'找到教材依據');
     tag.className=message.status==='no_match'?'evidence-status no-match':'evidence-status';
     article.append(tag);
    }

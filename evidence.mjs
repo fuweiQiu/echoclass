@@ -87,10 +87,12 @@ function affectsMatch(term,doc,documentGrams){
  const termGrams=grams(term);
  return term.length>=3&&termGrams.size>1&&[...termGrams].every(g=>documentGrams.has(g));
 }
-export function findEvidence(rows,question,history=[]){
+export function retrievalQuestion(question,history=[]){
  const previous=history.filter(row=>row.question).at(-1)?.question||'';
- const contextual=followup.test(question)&&previous;
- const fixed=contextual?String(previous)+' '+question:question;
+ return followup.test(question)&&previous?String(previous)+' '+question:question;
+}
+export function findEvidence(rows,question,history=[]){
+ const fixed=retrievalQuestion(question,history);
  const tokens=grams(lexical(fixed)),terms=distinctive(fixed);
  if(!tokens.size||!terms.length)return [];
  const docs=rows.map(row=>({row,text:normalizeLanguage(row.text),title:normalizeLanguage(row.title)}))

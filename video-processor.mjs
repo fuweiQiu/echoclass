@@ -1,5 +1,6 @@
 import {json} from './accounts.mjs';
 import {mediaJobs,pendingVideoJobs,processorEnabled} from './video-jobs.mjs';
+import {embeddingPending,indexEmbeddings} from './semantic-index.mjs';
 
 const backgroundAccount={role:'admin',id:'github-video-processor'};
 const permittedActions=new Set(['claim','heartbeat','complete','youtube-captions','process-failed','mirror']);
@@ -26,7 +27,15 @@ export async function processorAPI(req,env,path){
   if(path==='/api/processor/jobs'&&req.method==='GET'){
     const jobs=await pendingVideoJobs(env);
     await heartbeat(db,jobs.length?'working':'idle');
-    return json({jobs});
+    return json({jobs,embeddingPending:await embeddingPending(env)});
+  }
+  if(path==='/api/processor/index-embeddings'&&req.method==='POST'){
+    try{
+      const indexed=await indexEmbeddings(env);
+      return json({indexed,pending:await embeddingPending(env)});
+    }catch{
+      return json({error:'語意索引暫時無法建立。'},503);
+    }
   }
   if(path==='/api/processor/report'&&req.method==='POST'){
     const data=await req.json();

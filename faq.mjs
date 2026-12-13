@@ -1,11 +1,11 @@
 import {faqKey,faqSignature,faqSimilarity} from './evidence.mjs';
 import {courseRevision} from './video-library.mjs';
+import {embeddingModel,generationModel} from './semantic-index.mjs';
 const TTL=86400000;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const parse=(raw,fallback)=>{try{return JSON.parse(raw)||fallback;}catch{return fallback;}};
-const engine=env=>env.GEMINI_API_KEY?'evidence-v2:'+String(env.GEMINI_MODEL||'gemini-2.5-flash')+':':'evidence-v2:local:';
-const embeddingModel=env=>env.GEMINI_EMBEDDING_MODEL||'gemini-embedding-001';
+const engine=env=>env.GEMINI_API_KEY?`grounded-v1:${generationModel(env)}:${embeddingModel(env)}:`:'evidence-v2:local:';
 
 async function embed(env,text){
  if(!env.GEMINI_API_KEY)return null;
@@ -32,7 +32,8 @@ async function verifySources(db,course,result){
  if(ids.some(x=>typeof x!=='string'))return false;
  const {results}=await db.prepare(`SELECT s.id,s.video_id,s.text,s.start,s.end FROM segments s JOIN course_video_scope m ON m.video_id=s.video_id
    LEFT JOIN video_jobs j ON j.id=s.video_id WHERE m.course_id=? AND s.id IN (${ids.map(()=>'?').join(',')}) AND (j.id IS NULL OR j.status='completed')`).bind(course,...ids).all();
- return result.sources.every(source=>results.some(r=>r.id===source.segment_id&&r.video_id===source.video_id&&r.text===source.text&&r.start===source.start&&r.end===source.end));
+ return result.sources.every(source=>results.some(r=>r.id===source.segment_id&&r.video_id===source.video_id&&
+   r.text===source.text&&r.start===source.start&&r.end===source.end&&typeof source.excerpt==='string'&&r.text.includes(source.excerpt)));
 }
 async function hit(db,course,row,type,revision){
  const answer=parse(row.response,null);
@@ -76,7 +77,7 @@ export async function answerWithFAQ(env,course,question,history,revision,{before
   }
  }
  const result=await resolve(env,course,question,history);
- if(result.status==='answered'&&result.sources.length){
+ if(result.status==='answered'&&result.sources.length&&!result.indexPending){
   if(env.GEMINI_API_KEY&&!vector)vector=await embed(env,question);
   const {usageTokens,...stored}=result;
   await run(db,`INSERT INTO faq_cache(course_id,query,response,expires,signature,embedding) SELECT ?,?,?,?,?,?
@@ -88,7 +89,7 @@ export async function answerWithFAQ(env,course,question,history,revision,{before
  return result;
 }
 export function answerMetadata(result){
- const {status='answered',mode,code,cached,match}=result;
- return JSON.stringify({status,mode,code,cached,match});
+ const {status='answered',mode,code,cached,match,retrieval,indexPending}=result;
+ return JSON.stringify({status,mode,code,cached,match,retrieval,indexPending});
 }
 

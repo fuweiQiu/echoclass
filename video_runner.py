@@ -56,7 +56,10 @@ class HostedProcessor(EchoClass):
         return self.api("/api/processor/job/" + action, data)
 
     def queued(self):
-        return self.api("/api/processor/jobs")["jobs"]
+        return self.api("/api/processor/jobs")
+
+    def index_embeddings(self):
+        return self.api("/api/processor/index-embeddings", {})
 
     def report(self, state):
         self.api("/api/processor/report", {"state": state})
@@ -137,11 +140,12 @@ def hosted_run(args):
     if args.report:
         client.report(args.report)
         return
-    jobs = client.queued()
+    queue = client.queued()
+    jobs = queue["jobs"]
     if args.check:
         output = Path(os.environ["GITHUB_OUTPUT"])
         with output.open("a", encoding="utf-8") as handle:
-            handle.write("pending=" + str(bool(jobs)).lower() + "\n")
+            handle.write("pending=" + str(bool(jobs or queue.get("embeddingPending"))).lower() + "\n")
             handle.write("needs_model=" + str(any(j["source"] == "file" and j["action"] == "process" for j in jobs)).lower() + "\n")
         return
     language = None if args.language == "auto" else args.language
@@ -179,6 +183,14 @@ def hosted_run(args):
             counts["failed"] += 1
     client.report("verified" if args.verify_model else "idle")
     print(f"Queue pass finished. Handled {counts['handled']}; failed {counts['failed']}.",flush=True)
+    if jobs or queue.get("embeddingPending"):
+        indexed = 0
+        for _ in range(8):
+            result = client.index_embeddings()
+            indexed += result["indexed"]
+            if not result["pending"] or not result["indexed"]:
+                break
+        print(f"Semantic index updated ({indexed} transcript cues).",flush=True)
 
 
 def main():
