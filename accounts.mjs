@@ -89,7 +89,36 @@ async function login(req,db,path,data,session){
   await run(db,'DELETE FROM auth_limits WHERE bucket=?',bucket);
   if(row.disabled)return json({code:'ACCOUNT_DISABLED',error:'此帳號已停用。'},403);
   if(row.role!==selectedRole)return json({code:'LOGIN_ROLE_MISMATCH',error:'帳號身分與選擇的登入入口不符。'},403);
+  if(!demo){
+    const setup=await first(db,'SELECT digest FROM account_initial_codes WHERE user_id=?',row.id);
+    if(setup)return activateAtLogin(req,db,row,data,session,setup.digest);
+  }
   return signIn(req,db,demo?{...demo,demo:true}:publicUser(row),session);
+}
+async function activateAtLogin(req,db,user,data,session,codeHash){
+  if(typeof data.activation!=='string'||!data.activation.trim())
+    return json({code:'ACCOUNT_ACTIVATION_REQUIRED',error:'首次登入請輸入一次性啟用碼，並設定至少 8 碼的新密碼。'},403);
+  const now=Date.now(),bucket=await digest('activate|'+user.id);
+  const state=await first(db,'SELECT attempts,expires FROM auth_limits WHERE bucket=?',bucket);
+  if(state?.attempts>=FIVE&&state.expires>now)return lockout(state.expires);
+  if(data.activation.length>128||!equal(await digest(data.activation.trim()),codeHash)){
+    const failure=await rate(db,bucket,now,TTL);
+    if(failure.attempts>=FIVE)return lockout(failure.expires);
+    return json({code:'ACCOUNT_ACTIVATION_INVALID',error:'啟用碼不符。'},403);
+  }
+  if(!validPassword(data.newPassword)||data.newPassword===data.password)
+    return json({code:'ACCOUNT_ACTIVATION_PASSWORD',error:'請設定至少 8 碼且不同於初始密碼的新密碼。'},400);
+  const password=await credential(data.newPassword);
+  const [changed]=await db.batch([
+    db.prepare(`UPDATE users SET password=?,must_change_password=0 WHERE id=? AND password=? AND disabled=0 AND role=?
+      AND EXISTS(SELECT 1 FROM account_initial_codes WHERE user_id=? AND digest=?)`)
+      .bind(password,user.id,user.password,user.role,user.id,codeHash),
+    db.prepare('DELETE FROM account_initial_codes WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)')
+      .bind(user.id,user.id,password),
+    db.prepare('DELETE FROM auth_limits WHERE bucket=?').bind(bucket)
+  ]);
+  if(!changed.meta.changes)return json({error:'帳號已更新，請重新登入。'},409);
+  return signIn(req,db,publicUser({...user,must_change_password:0}),session);
 }
 async function register(req,env,path,data,session){
   const db=env.DB,email=emailOf(data.email),name=String(data.name||'').trim();
@@ -146,6 +175,7 @@ async function reset(req,env,path,data){
   const next=await credential(password);
   const results=await db.batch([
     db.prepare('UPDATE users SET password=?,must_change_password=0 WHERE id=? AND email=? AND password=? AND EXISTS(SELECT 1 FROM password_resets WHERE user_id=? AND digest=? AND expires>? AND failures<5)').bind(next,row.user_id,email,row.password,row.user_id,row.digest,Date.now()),
+    db.prepare('DELETE FROM account_initial_codes WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)').bind(row.user_id,row.user_id,next),
     db.prepare('DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)').bind(row.user_id,row.user_id,next),
     db.prepare('DELETE FROM password_resets WHERE user_id=? AND digest=? AND EXISTS(SELECT 1 FROM users WHERE id=? AND password=?)').bind(row.user_id,row.digest,row.user_id,next)
   ]);

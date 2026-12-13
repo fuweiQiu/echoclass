@@ -860,7 +860,7 @@ test('formal students keep public demo questions in the dashboard and can see wh
   const {db,request,signIn}=await classroom(t);
   const student=await signIn('student'),other=await signIn('second');
   const course='demo-student-history',visibleQuestion='中位數如何計算？';
-  db.prepare("INSERT INTO courses VALUES(?,?,'','system',1)").run(course,'公開統計示範');
+  db.prepare("INSERT INTO courses(id,title,description,teacher_id,published,public_demo) VALUES(?,?,'','system',1,1)").run(course,'公開統計示範');
   db.prepare("INSERT INTO videos(id,course_id,title,url) VALUES('demo-history-video',?,'中位數','/demo.mp4')").run(course);
   db.prepare("INSERT INTO segments VALUES('demo-history-cue','demo-history-video',12,24,'中位數是把資料排序後位在中間的數值。')").run();
   const ask=await request('/api/ask',{user:student,body:{course_id:course,question:visibleQuestion}});
@@ -885,4 +885,39 @@ test('formal students keep public demo questions in the dashboard and can see wh
   assert.ok(history.data.messages.find(message=>message.id===real.data.id).shared);
   const recall=await request('/api/question-sharing',{user:student,body:{course_id:'course-2',id:real.data.id,shared:false}});
   assert.equal(recall.data.shared,false);
+});
+
+test('an assigned public demo stays public and accepts consent for its formal instructor',async t=>{
+  const {db,request,signIn}=await classroom(t);
+  const teacher=await signIn('teacher'),student=await signIn('second');
+  db.prepare("UPDATE courses SET public_demo=1 WHERE id='course-2'").run();
+  const course=await request('/api/course?id=course-2');
+  assert.equal(course.status,200);
+  assert.equal(course.data.course.public_demo,1);
+  assert.equal(course.data.course.teacher_name,'teacher');
+  const response=await request('/api/ask',{user:student,body:{course_id:'course-2',question:'中位數是什麼？'}});
+  assert.equal(response.data.status,'answered');
+  assert.equal((await request('/api/question-sharing',{user:student,body:{course_id:'course-2',id:response.data.id,shared:true}})).status,200);
+  const feedback=await request('/api/manage/question-feedback?course=course-2',{user:teacher});
+  assert.equal(feedback.data.items[0].question,'中位數是什麼？');
+});
+
+test('formal initial credentials require an activation code and are replaced in one login',async t=>{
+  const {db,request}=await classroom(t);
+  const email='activation-admin@example.test',id='activation-admin',code='owned-secret-for-account-activation';
+  const hash=await credential('1234');
+  db.prepare("INSERT INTO users(id,email,name,role,password,must_change_password) VALUES(?,?,'啟用測試','admin',?,1)").run(id,email,hash);
+  db.prepare('INSERT INTO account_initial_codes VALUES(?,?)').run(id,createHash('sha256').update(code).digest('hex'));
+  const login=body=>request('/api/admin/login',{body:{email,password:'1234',...body}});
+  const initial=await login({});
+  assert.equal(initial.data.code,'ACCOUNT_ACTIVATION_REQUIRED');
+  assert.equal(initial.cookie,undefined);
+  assert.equal((await login({activation:'bad',newPassword:password})).data.code,'ACCOUNT_ACTIVATION_INVALID');
+  assert.equal((await login({activation:code,newPassword:'1234'})).data.code,'ACCOUNT_ACTIVATION_PASSWORD');
+  const active=await login({activation:code,newPassword:password});
+  assert.equal(active.status,200);
+  assert.equal(active.data.user.mustChangePassword,false);
+  assert.equal(db.prepare('SELECT count(*) count FROM account_initial_codes WHERE user_id=?').get(id).count,0);
+  assert.equal((await login({activation:code,newPassword:'Another-strong-123'})).status,401);
+  assert.equal((await login({password})).status,200);
 });

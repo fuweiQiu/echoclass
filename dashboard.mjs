@@ -20,11 +20,11 @@ const studentCourses=`WITH quizzes AS (
   LEFT JOIN video_jobs j ON j.id=m.video_id
   LEFT JOIN progress p ON p.user_id=? AND p.video_id=m.video_id
   LEFT JOIN quizzes q ON q.course_id=c.id AND q.video_id=m.video_id
-  WHERE c.published=1 AND (en.user_id IS NOT NULL OR (c.teacher_id='system' AND
+  WHERE c.published=1 AND (en.user_id IS NOT NULL OR (c.public_demo=1 AND
     (p.video_id IS NOT NULL OR q.passed IS NOT NULL))) GROUP BY c.id,c.title ORDER BY c.title`;
 const studentQuestionScope=`FROM questions q JOIN courses c ON c.id=q.course_id
-  WHERE q.user_id=? AND (c.teacher_id='system' OR (c.published=1 AND EXISTS(
-    SELECT 1 FROM enrollments en WHERE en.course_id=c.id AND en.user_id=q.user_id)))`;
+  WHERE q.user_id=? AND c.published=1 AND (c.public_demo=1 OR EXISTS(
+    SELECT 1 FROM enrollments en WHERE en.course_id=c.id AND en.user_id=q.user_id))`;
 
 async function studentDashboard(db,user){
   const [courses,stats,recent,resume]=await Promise.all([

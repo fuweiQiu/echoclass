@@ -337,6 +337,7 @@
     const example={"demo":"主鍵和外鍵有什麼差別？","demo-statistics":"中位數是什麼？","demo-python":"字典怎麼用？","demo-media":"如何交叉查證？"}[course.id];
     root.innerHTML =
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
+      (d.course?.teacher_name?'<p class="hint">授課教師 · '+e(d.course.teacher_name)+'</p>':'')+
       (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
       (d.learningMap?'<section class="panel"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
@@ -493,6 +494,8 @@
       '<input class="field" name="email" ' + (newUser ? 'type="email" autocomplete="email"' : 'type="text" autocomplete="username" autocapitalize="none" spellcheck="false"') + ' required maxlength="200"></label>' +
       '<label>密碼<input class="field" name="password" type="password" maxlength="160" ' +
       (newUser ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"') + ' required></label>' +
+      (!newUser?'<div id="activateFields" hidden><label>一次性啟用碼<input class="field" name="activation" maxlength="128" autocomplete="one-time-code" disabled></label>'+
+        '<label>新密碼<input class="field" name="newPassword" type="password" minlength="8" maxlength="160" autocomplete="new-password" disabled></label></div>':'')+
       '<button class="btn">' + (setup ? "建立管理員" : reg ? "建立帳號" : "登入") + '</button></form>' +
       '<div role="status" id="authStatus" hidden></div><p class="hint">' +
       (newUser ? '<a href="' + (setup ? "/admin" : "/#login") + '">返回登入</a>' :
@@ -500,6 +503,17 @@
       '</p>' + (!newUser ? '<p class="hint">展示帳號 '+(admin?'<code>admin</code>':'學生 <code>student</code>、教師 <code>teacher</code>')+
         '，密碼 <code>1234</code>。</p>' : "") + '</section>';
     const form = root.querySelector("form");
+    const fields=form.querySelector("#activateFields");
+    function activation(visible){
+      fields.hidden=!visible;
+      const inputs=fields.querySelectorAll("input");
+      for(const field of inputs){field.disabled=!visible;field.required=visible;if(!visible)field.value="";}
+      form.querySelector("button").textContent=visible?"啟用並登入":"登入";
+      if(visible)inputs[0].focus();
+    }
+    if(fields)for(const control of [form.elements.email,form.elements.role]){
+      control?.addEventListener("input",()=>{if(!fields.hidden)activation(false);});
+    }
     form.onsubmit = async (event) => {
       event.preventDefault();
       const button = form.querySelector("button");
@@ -514,6 +528,7 @@
         if (setup) location.assign("/admin#dashboard");
         else location.hash = next;
       } catch (err) {
+        if(fields&&fields.hidden&&err.code==="ACCOUNT_ACTIVATION_REQUIRED")activation(true);
         tell(root.querySelector("#authStatus"), err.message, true);
       } finally { button.disabled = false; }
     };

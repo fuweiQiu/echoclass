@@ -21,13 +21,12 @@ import {publishedLearningMap} from './learning-map.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
-const publicDemos=demos.map(({id,title,description})=>({id,title,description,public_demo:1}));
 let seeded;
 async function seed(db){
  const insert=(sql,...args)=>db.prepare(sql).bind(...args);
  const values=demos.flatMap(demo=>{
   const video=demo.id+'-video';
-  return [insert('INSERT OR IGNORE INTO courses VALUES(?,?,?,?,?)',demo.id,demo.title,demo.description,'system',1),
+  return [insert('INSERT OR IGNORE INTO courses(id,title,description,teacher_id,published,public_demo) VALUES(?,?,?,?,1,1)',demo.id,demo.title,demo.description,'system'),
     insert('INSERT OR IGNORE INTO videos(id,course_id,title,url) VALUES(?,?,?,?)',video,demo.id,demo.videoTitle,'/'+demo.id+'.mp4'),
     ...demo.segments.map((s,i)=>insert('INSERT OR IGNORE INTO segments VALUES(?,?,?,?,?)',demo.id+'-'+i,video,s.start,s.end,s.text))];
  });
@@ -72,7 +71,10 @@ async function application(req,env,ctx){
  if(p.startsWith('/api/manage/video-jobs/'))return mediaJobs(req,env,user,p);
  if(p.startsWith('/api/manage/'))return manage(req,env,user,p,ctx);
  if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
- if(p==='/api/courses')return json({courses:user?await all(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE teacher_id='system' OR teacher_id=? OR ?='admin' OR (?='student' AND published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?)) ORDER BY id='demo' DESC,title",user.id,user.role,user.role,user.id):publicDemos});
+ if(p==='/api/courses')return json({courses:await all(db,`SELECT id,title,description,public_demo FROM courses
+   WHERE (public_demo=1 AND published=1) OR teacher_id=? OR ?='admin'
+      OR (?='student' AND published=1 AND id IN (SELECT course_id FROM enrollments WHERE user_id=?))
+   ORDER BY id='demo' DESC,title`,user?.id??'',user?.role??'',user?.role??'',user?.id??'')});
  const body=req.method==='POST'?await req.json():null;
  const course=String(body?.course_id||url.searchParams.get('course_id')||(p==='/api/course'?url.searchParams.get('id'):'')||'');
  if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'這門課尚未開放，或你目前沒有修課資格。',code:'COURSE_ACCESS_DENIED',sources:[]},403);
@@ -83,7 +85,8 @@ async function application(req,env,ctx){
  if(p==='/api/course'&&req.method==='GET'){
   const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
   const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
-  return json({course:await first(db,"SELECT id,title,description,teacher_id='system' AS public_demo FROM courses WHERE id=?",course),videos,
+  return json({course:await first(db,`SELECT c.id,c.title,c.description,c.public_demo,u.name teacher_name
+    FROM courses c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.id=?`,course),videos,
     shorts:clips.map(clip=>({...clip,url:youtubeURL(clip.youtube_id)})),
     ...await watchState(db,user,course),quiz:await videoQuizStates(db,user,course),learningMap:await publishedLearningMap(db,course),
     questionSharing:await questionSharingAvailability(db,course,user)});

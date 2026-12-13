@@ -1,5 +1,4 @@
 export const COURSE_STATE={draft:0,published:1,archived:2};
-export const CLASSROOM_DEMO='demo';
 
 export async function readCourse(db,id) {
   return db.prepare('SELECT * FROM courses WHERE id=?').bind(id).first();
@@ -9,7 +8,7 @@ export function canManageCourse(course,user) {
 }
 export async function canReadCourse(db,course,user) {
   if(!course)return false;
-  if(course.teacher_id==='system')return true;
+  if(course.public_demo&&course.published===COURSE_STATE.published)return true;
   if(!user||user.mustChangePassword)return false;
   if(canManageCourse(course,user))return true;
   if(user.role!=='student'||course.published!==COURSE_STATE.published)return false;

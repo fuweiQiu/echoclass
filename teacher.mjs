@@ -1,5 +1,5 @@
 import {transcribeMedia} from './ai.mjs';
-import {CLASSROOM_DEMO,COURSE_STATE,canManageCourse,canReadCourse,readCourse} from './courses.mjs';
+import {COURSE_STATE,canManageCourse,canReadCourse,readCourse} from './courses.mjs';
 import {youtubeId,youtubeURL} from './youtube.mjs';
 import {cleanupDeletedVideo,contentChange,manageLibrary,mountChoices} from './video-library.mjs';
 import {importRoster} from './roster.mjs';
@@ -56,7 +56,6 @@ export function parseCaptions(source) {
   return rows.sort((a,b)=>a.start-b.start);
 }
 async function courseAccess(db,user,id,write=false) {
-  if(write&&id===CLASSROOM_DEMO)fail(403,'公開示範課程無法修改。');
   const course=await readCourse(db,id);
   if(!course) fail(404,'找不到課程');
   const allowed=write?canManageCourse(course,user):await canReadCourse(db,course,user);
@@ -217,6 +216,7 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
     }
     if(!get&&route==='delete-course') {
       const course=await courseAccess(db,user,data.course_id||'',true);
+      if(course.public_demo)fail(403,'內建示範課程可封存。');
       if(data.confirmation!==course.title)fail(400,'請輸入完整課程名稱以確認。');
       const result=await run(db,"DELETE FROM courses WHERE id=? AND title=? AND (?='admin' OR teacher_id=?)",course.id,course.title,user.role,user.id);
       if(!result.meta.changes)fail(409,'課程內容已變更，請重新整理。');

@@ -17,16 +17,16 @@ const pageCursor=value=>{
 
 export const canReadSharedQuestions=(course,user)=>user?.role==='teacher'&&course?.teacher_id===user.id;
 export const sharedQuestionScope=`FROM question_shares sh JOIN questions q ON q.id=sh.question_id AND q.course_id=sh.course_id
-  JOIN enrollments e ON e.course_id=q.course_id AND e.user_id=q.user_id
+  LEFT JOIN enrollments e ON e.course_id=q.course_id AND e.user_id=q.user_id
   JOIN users u ON u.id=q.user_id AND u.role='student' AND u.disabled=0
   JOIN courses c ON c.id=q.course_id AND c.teacher_id=sh.teacher_id AND c.published=1
-  WHERE q.course_id=? AND sh.teacher_id=?`;
+  WHERE q.course_id=? AND sh.teacher_id=? AND (c.public_demo=1 OR e.user_id IS NOT NULL)`;
 
 export async function questionSharingAvailability(db,course,user){
   if(user?.role!=='student')return null;
   const recipient=await first(db,`SELECT c.teacher_id, t.id recipient FROM courses c
     LEFT JOIN users t ON t.id=c.teacher_id AND t.role='teacher' AND t.disabled=0
-    WHERE c.id=?`,course);
+    WHERE c.id=? AND c.published=1`,course);
   if(recipient?.recipient)return {available:true,reason:null};
   return {available:false,reason:recipient?.teacher_id==='system'?
     '公開示範課沒有授課教師，提問仍會保存在你的紀錄。':
@@ -52,9 +52,9 @@ export async function studentQuestionShares(env,user,course,body,params){
     await statement(db,`INSERT OR IGNORE INTO question_shares(question_id,course_id,teacher_id,shared_at)
       SELECT q.id,c.id,c.teacher_id,? FROM questions q JOIN courses c ON c.id=q.course_id
       JOIN users t ON t.id=c.teacher_id AND t.role='teacher' AND t.disabled=0
-      JOIN enrollments e ON e.course_id=c.id AND e.user_id=q.user_id
+      LEFT JOIN enrollments e ON e.course_id=c.id AND e.user_id=q.user_id
       JOIN users student ON student.id=q.user_id AND student.role='student' AND student.disabled=0 AND student.must_change_password=0
-      WHERE q.id=? AND c.id=? AND q.user_id=? AND c.published=1`,Date.now(),...args).run();
+      WHERE q.id=? AND c.id=? AND q.user_id=? AND c.published=1 AND (c.public_demo=1 OR e.user_id IS NOT NULL)`,Date.now(),...args).run();
     const saved=await first(db,'SELECT question_id FROM question_shares WHERE question_id=?',body.id);
     if(!saved)fail(409,'這門課目前沒有可接收提問的授課教師，或修課資格已更新。');
   }else{

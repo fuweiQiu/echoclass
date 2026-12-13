@@ -76,7 +76,7 @@ const videoAllowed=`EXISTS(SELECT 1 FROM courses c JOIN users u ON u.id=video_qu
   LEFT JOIN video_jobs j ON j.id=m.video_id
   WHERE c.id=video_quiz_attempts.course_id AND u.role='student' AND u.disabled=0 AND u.must_change_password=0
   AND (j.id IS NULL OR j.status='completed') AND
-  (c.teacher_id='system' OR (c.published=1 AND EXISTS(SELECT 1 FROM enrollments e WHERE e.course_id=c.id AND e.user_id=u.id))))`;
+  c.published=1 AND (c.public_demo=1 OR EXISTS(SELECT 1 FROM enrollments e WHERE e.course_id=c.id AND e.user_id=u.id)))`;
 const originalItems=raw=>`NOT EXISTS(SELECT 1 FROM json_each(${raw}) i WHERE NOT EXISTS(
   SELECT 1 FROM segments s WHERE s.video_id=video_quiz_attempts.video_id AND s.id=json_extract(i.value,'$.source.segment_id')
   AND s.start=json_extract(i.value,'$.source.start') AND s.end=json_extract(i.value,'$.source.end')
