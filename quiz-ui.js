@@ -4,8 +4,8 @@ const make=(tag,text,className)=>{
   if(className)node.className=className;
   return node;
 };
-const button=(label,action,primary=false)=>{
-  const node=make('button',label,primary?'btn':'smallbutton');
+const button=(label,action,className='smallbutton')=>{
+  const node=make('button',label,className);
   node.type='button';
   node.onclick=action;
   return node;
@@ -38,6 +38,7 @@ export function mountQuiz(root,{course,api,onSource,onQuestion,onStatus}){
     dialog.close();
     onQuestion();
   }
+  const askButton=()=>button('還有問題，想先提問',askFirst,'btn secondary');
   const active=index=>index===view&&dialog.open&&root.isConnected;
   async function load(index,mode){
     const result=await api('/api/quiz?'+new URLSearchParams({course_id:course,video_id:video.id}));
@@ -57,14 +58,14 @@ export function mountQuiz(root,{course,api,onSource,onQuestion,onStatus}){
     if((status==='passed'||mode==='result')&&result){renderResult(result,index);return;}
     if(!available&&!attempt){
       message('影片測驗的 AI 出題目前無法使用。',true);
-      body.append(button('還有問題，想先提問',askFirst));
+      body.append(askButton());
       return;
     }
     const actions=make('div',null,'quiz-actions');
     actions.append(button(attempt?.state==='ready'?'繼續測驗':'立刻開始測驗',()=>{
       if(attempt?.state==='ready'){body.replaceChildren();renderForm(attempt,index);return;}
       void action({action:'start'},index,'正在依影片內容出題…','form');
-    },true),button('還有問題，想先提問',askFirst));
+    },'btn'),askButton());
     body.append(actions);
     if(result)body.append(button('查看上次作答',()=>{body.replaceChildren();renderResult(result,index);}));
     actions.querySelector('button')?.focus();
@@ -106,7 +107,7 @@ export function mountQuiz(root,{course,api,onSource,onQuestion,onStatus}){
     });
     const submit=make('button','交卷','btn');
     submit.type='submit';
-    form.append(submit,button('還有問題，想先提問',askFirst));
+    form.append(submit,askButton());
     form.onsubmit=event=>{
       event.preventDefault();
       const answers=new FormData(form);
@@ -131,7 +132,7 @@ export function mountQuiz(root,{course,api,onSource,onQuestion,onStatus}){
         }));
       body.append(row);
     });
-    if(!attempt.passed)body.append(button('重新測驗',()=>void action({action:'start'},index,'正在重新出題…','form'),true));
+    if(!attempt.passed)body.append(button('重新測驗',()=>void action({action:'start'},index,'正在重新出題…','form'),'btn'));
     result.focus();
   }
   return (selected,status,automatic=false)=>{
