@@ -487,7 +487,8 @@
       '<div role="status" id="authStatus" hidden></div><p class="hint">' +
       (newUser ? '<a href="' + (setup ? "/admin" : "/#login") + '">返回登入</a>' :
         '<a href="#forgot">忘記密碼？</a>' + (admin ? ' · <a href="/#login">學生與教師登入</a>' : ' · <a href="/#register">註冊學生帳號</a> · <a href="/admin">管理員入口</a>')) +
-      '</p>' + (!newUser ? '<p class="hint">展示帳號 <code>' + (admin ? "admin" : "student") + '</code>，密碼 <code>1234</code>。</p>' : "") + '</section>';
+      '</p>' + (!newUser ? '<p class="hint">展示帳號 '+(admin?'<code>admin</code>':'學生 <code>student</code>、教師 <code>teacher</code>')+
+        '，密碼 <code>1234</code>。</p>' : "") + '</section>';
     const form = root.querySelector("form");
     form.onsubmit = async (event) => {
       event.preventDefault();
