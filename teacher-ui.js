@@ -136,9 +136,7 @@ window.renderManage=async function renderManage(container,user,selection={}){
     },true)));
     const faq=await call('faq?course='+encodeURIComponent(courseId));
     if(workbench.isConnected){
-      const content=(faq.items||[]).map(item=>row(h('strong',item.question),note('快取命中 '+item.hits+' 次')));
-      body.append(card('常見問題快取',note('顯示本課程近期有效的答案快取，不包含學生帳號。'),
-        ...(content.length?content:[note('目前沒有已儲存的常見問題。')])));
+      body.append(card('常見問題快取',note('有效答案 '+faq.count+' 則 · 重用 '+faq.hits+' 次')));
     }
     const {renderVideoWorkbench}=await import('/video-workbench.js');
     if(workbench.isConnected)await renderVideoWorkbench(workbench,courseId);
@@ -244,12 +242,25 @@ window.renderManage=async function renderManage(container,user,selection={}){
     const choice=select('目前課程',courses.map(c=>[c.id,c.title+'（'+courseStates[c.published]+'）'+(user.role==='admin'&&c.teacher_name?' · '+c.teacher_name:'')]),courseId);
     choice.el.onchange=async()=>{courseId=choice.el.value;mode='教材';try{await refresh();}catch(e){message(e.message,true);}};
     picker.replaceChildren(...(courses.length?[choice.wrap]:[]),btn('新增課程',()=>{mode='新增';return refresh();}));
-    const views=[...(courseId?['教材','修課名單','教學短片','課程設定']:[]),...(user.role==='admin'?['全站管理']:[])];
+    const views=[...(courseId?['教材','修課名單',...(user.role==='teacher'?['提問回饋']:[]),'學習地圖','教學短片','課程設定']:[]),
+      ...(user.role==='admin'?['全站管理']:[])];
     tabs.replaceChildren(...views.map(v=>btn(v,()=>{mode=v;return refresh();},v!==mode)));
     body.replaceChildren();
     if(mode==='全站管理'){body.append(...administration());return;}
     if(!courseId||mode==='新增'){body.append(courseEditor());return;}
     if(mode==='教學短片'){await review();return;}
+    if(mode==='提問回饋'||mode==='學習地圖'){
+      const slot=h('section',undefined,'ce-card ce-rows');
+      body.append(slot);
+      if(mode==='提問回饋'){
+        const {mountTeacherFeedback}=await import('/feedback-ui.js');
+        if(slot.isConnected)await mountTeacherFeedback(slot,{api:selection.api,course:courseId});
+      }else{
+        const {mountMapEditor}=await import('/learning-map-ui.js');
+        if(slot.isConnected)await mountMapEditor(slot,{api:selection.api,course:courseId});
+      }
+      return;
+    }
     const d=await call('detail?course='+encodeURIComponent(courseId));if(token!==version)return;detail=d;
     if(mode==='修課名單')roster();else if(mode==='課程設定')body.append(courseEditor(detail.course));else await lessons();
   }

@@ -339,9 +339,11 @@
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
       (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
+      (d.learningMap?'<section class="panel"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
       (tracked?'<section class="panel" id="courseQuiz" hidden><div class="split"><div><h2>影片小測驗</h2><p class="hint" id="quizState" aria-live="polite"></p></div><button type="button" class="smallbutton" id="quizOpen"></button></div></section>':'')+
       '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
-      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
+      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div>'+
+      (tracked&&!course.public_demo?'<div id="questionSharing"></div>':'')+'</section></div>'+
       '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
       (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
        (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
@@ -433,6 +435,15 @@
     stopChat=mountChat(root,{course:course.id,signedIn,api,onSource(source){
       if(!onSource(source))tell(root.querySelector("#askStatus"),"這段引用的來源影片已下架。",true);
     }});
+    const map=root.querySelector("#learningMap");
+    if(map)void import("/learning-map-ui.js").then(({renderLearningMap})=>{
+      if(map.isConnected)renderLearningMap(map,d.learningMap,d.videos,item=>onSource({video_id:item.videoId,start:item.start}));
+    }).catch(()=>{if(map.isConnected)map.textContent="暫時無法載入學習地圖。";});
+    const sharing=root.querySelector("#questionSharing");
+    if(sharing)void import("/feedback-ui.js").then(({mountStudentQuestionSharing})=>
+      mountStudentQuestionSharing(sharing,{api,course:course.id})).catch(()=>{
+      if(sharing.isConnected)sharing.textContent="暫時無法載入提問分享。";
+    });
     const shorts=root.querySelector("#shorts");
     const wall="#shorts/"+encodeURIComponent(course.id);
     shorts.innerHTML=d.shorts.length?

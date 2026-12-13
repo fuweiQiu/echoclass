@@ -253,6 +253,8 @@ test('short studio freezes real evidence, versions reviews, resumes upload, and 
   env.SHORTS_ENABLED='false';
   assert.equal((await change({action:'auto'})).status,404);
   delete env.SHORTS_ENABLED;
+  const share=()=>request('/api/question-sharing',{user:student,body:{id:'legacy-q',course_id:course,shared:true}});
+  assert.equal((await share()).status,200);
   const chosen=await change({action:'freeze',question:'中位數'});
   assert.equal(chosen.status,201,JSON.stringify(chosen.data));
   const script=chosen.data.id;
@@ -363,6 +365,8 @@ test('short studio freezes real evidence, versions reviews, resumes upload, and 
   // A second, unapproved asset exercises rejection, the privacy update and targeted notification.
   hidden=false;channelVideo='fake-video2';
   db.prepare("UPDATE segments SET text='中位數是排序後中間的數值。' WHERE id='segment-2'").run();
+  db.prepare("INSERT INTO enrollments VALUES('student','course-2')").run();
+  assert.equal((await share()).status,200);
   const another=(await change({action:'auto'})).data.id;
   assert.equal((await change({action:'generate',script_id:another,revision:0})).status,200);
   assert.equal((await change({action:'approve',script_id:another,revision:1})).status,200);
@@ -740,4 +744,114 @@ test('single-video legacy post-test results migrate and the demo teacher is conf
   assert.equal(overview.data.uploads.length,4);
   assert.equal((await request('/api/manage/courses',{user:teacher})).status,403);
   assert.equal((await request('/api/course?id=course-2',{user:teacher})).status,403);
+});
+
+test('question sharing is private by default, bound to the instructor, and recalled from summaries and short topics',async t=>{
+  const {db,env,request,signIn}=await classroom(t);
+  const student=await signIn('student'),second=await signIn('second'),teacher=await signIn('teacher'),
+    stranger=await signIn('stranger'),admin=await signIn('admin');
+  const course_id='course-2',path='/api/question-sharing',feedback='/api/manage/question-feedback';
+  db.prepare("INSERT INTO enrollments VALUES('second',?)").run(course_id);
+  const caption='中位數是把資料排序後位在中間的數值。';
+  const save=db.prepare("INSERT INTO questions(id,user_id,course_id,question,answer,sources) VALUES(?,?,?,?,?,?)");
+  save.run('line-test-question','student',course_id,'如果有四筆資料怎麼找中位數？','回答',
+    JSON.stringify([{segment_id:'segment-2',video_id:'vid-2',start:23,end:41,text:caption}]));
+  save.run('private-q','student',course_id,'這是私人提問','回答','[]');
+  db.prepare("INSERT INTO faq_cache(course_id,query,response,expires,hits) VALUES(?,?,'{}',?,3)")
+    .run(course_id,'example:這是私人提問',Date.now()+60000);
+  const share=(id,shared,user=student)=>request(path,{user,body:{id,shared,course_id}});
+  const teacherPage=(user=teacher)=>request(feedback+'?course='+course_id,{user});
+  assert.equal((await share('line-test-question',true,second)).status,404);
+  assert.equal((await teacherPage(stranger)).status,403);
+  assert.equal((await teacherPage(admin)).status,403);
+  assert.equal((await teacherPage()).data.items.length,0);
+  assert.equal((await request('/api/manage/detail?course='+course_id,{user:teacher})).data.topics,undefined);
+  assert.deepEqual((await request('/api/manage/faq?course='+course_id,{user:teacher})).data,{count:1,hits:3});
+  const mine=await request(path+'?course_id='+course_id,{user:student});
+  assert.ok(mine.data.items.every(item=>!item.shared));
+  assert.equal(mine.data.items.find(item=>item.id==='line-test-question').channel,'LINE');
+
+  assert.equal((await share('line-test-question',true)).status,200);
+  const one=(await teacherPage()).data;
+  assert.equal(one.items.length,1);
+  assert.deepEqual(one.items[0].source,{videoId:'vid-2',title:'教材 2',start:23});
+  assert.equal(one.items[0].user_id,undefined);
+  assert.equal((await request('/api/short-studio?course='+course_id,{user:teacher})).data.topics[0].question,one.items[0].question);
+  assert.equal((await request('/api/short-studio?course='+course_id,{user:admin})).data.topics.length,0);
+
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  env.GEMINI_API_KEY='feedback-key';
+  let retract=false;
+  globalThis.fetch=async(url,options)=>{
+    assert.ok(url.endsWith(':generateContent'));
+    const data=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+    assert.deepEqual(data,[{n:1,question:'如果有四筆資料怎麼找中位數？'}]);
+    if(retract)assert.equal((await share('line-test-question',false)).status,200);
+    return Response.json({usageMetadata:{totalTokenCount:100},candidates:[{finishReason:'STOP',content:{parts:[
+      {text:JSON.stringify({groups:[{topic:'偶數筆的中位數',suggestion:'下次可補上四筆資料的算例。',refs:[1]}]})}
+    ]}}]});
+  };
+  const summarize=()=>request(feedback,{user:teacher,body:{action:'summarize',course_id}});
+  const report=await summarize();
+  assert.equal(report.data.analyzed,1);
+  assert.equal(report.data.groups[0].examples[0].source.start,23);
+  retract=true;
+  assert.equal((await summarize()).status,409);
+  const recalled=(await teacherPage()).data;
+  assert.ok(recalled.revision>one.revision);
+  assert.deepEqual(recalled.items,[]);
+  assert.deepEqual((await request('/api/short-studio?course='+course_id,{user:teacher})).data.topics,[]);
+  assert.equal((await share('line-test-question',true)).status,200);
+  db.prepare("UPDATE courses SET teacher_id='stranger' WHERE id=?").run(course_id);
+  assert.equal((await teacherPage()).status,403);
+  assert.deepEqual((await teacherPage(stranger)).data.items,[]);
+});
+
+test('course maps validate JSON dependencies and course scope, and only publish reviewed drafts',async t=>{
+  const {env,request,signIn}=await classroom(t);
+  const student=await signIn('student'),teacher=await signIn('teacher'),stranger=await signIn('stranger');
+  const course_id='course-2',path='/api/manage/learning-map';
+  const change=(body,user=teacher)=>request(path,{user,body:{course_id,...body}});
+  const readClassroom=()=>request('/api/course?id='+course_id,{user:student});
+  const graph={version:1,nodes:[
+    {id:'base',title:'先排序',prerequisites:[],videoId:'vid-2',start:23},
+    {id:'median',title:'找到中間值',prerequisites:['base'],videoId:'vid-2',start:27}
+  ]};
+  assert.equal((await change({action:'save',revision:0,map:graph},stranger)).status,403);
+  assert.equal((await change({action:'save',revision:0,map:graph},student)).status,403);
+  assert.equal((await change({action:'save',revision:0,map:{...graph,nodes:[{...graph.nodes[0],videoId:'vid-3'}]}})).status,400);
+  assert.equal((await change({action:'save',revision:0,map:{...graph,nodes:[{...graph.nodes[0],prerequisites:['median']},graph.nodes[1]]}})).status,400);
+  assert.equal((await change({action:'save',revision:0,map:'{invalid'})).status,400);
+  const draft=await change({action:'save',revision:0,map:JSON.stringify(graph)});
+  assert.equal(draft.status,200,JSON.stringify(draft.data));
+  assert.equal(draft.data.revision,1);
+  assert.equal(draft.data.published,null);
+  assert.equal((await readClassroom()).data.learningMap,null);
+  assert.equal((await change({action:'publish',revision:0})).status,409);
+  const published=await change({action:'publish',revision:1});
+  assert.equal(published.status,200);
+  assert.deepEqual((await readClassroom()).data.learningMap,published.data.published);
+
+  const prev=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=prev;});
+  env.GEMINI_API_KEY='map-test';
+  let cue=1;
+  globalThis.fetch=async (url,options)=>{
+    assert.ok(url.endsWith(':generateContent'));
+    const input=JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+    assert.equal(input.passages.length,1);
+    assert.match(input.passages[0].text,/中位數/);
+    return Response.json({usageMetadata:{totalTokenCount:120},candidates:[{finishReason:'STOP',content:{parts:[
+      {text:JSON.stringify({nodes:[{id:'review',title:'回顧中位數',prerequisites:[],cue}]})}
+    ]}}]});
+  };
+  const ai=await change({action:'generate',revision:2});
+  assert.equal(ai.status,200,JSON.stringify(ai.data));
+  assert.deepEqual(ai.data.draft.nodes,[{id:'review',title:'回顧中位數',description:'',prerequisites:[],videoId:'vid-2',start:23}]);
+  assert.deepEqual((await readClassroom()).data.learningMap,published.data.published);
+  cue=999;
+  assert.equal((await change({action:'generate',revision:3})).status,503);
+  const final=await change({action:'publish',revision:3});
+  assert.deepEqual((await readClassroom()).data.learningMap,final.data.draft);
 });

@@ -6,6 +6,8 @@ import {importRoster} from './roster.mjs';
 import {noticeAPI} from './notices.mjs';
 import {reportsAPI} from './reports.mjs';
 import {freezeScript,shortEnabled} from './short-scripts.mjs';
+import {teacherQuestionFeedback} from './question-feedback.mjs';
+import {manageLearningMap} from './learning-map.mjs';
 
 export const extraSchema = `
 CREATE TABLE IF NOT EXISTS media_files(id TEXT PRIMARY KEY,course_id TEXT NOT NULL,kind TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL);
@@ -132,14 +134,13 @@ async function upload(req,env,user,params) {
 }
 async function courseDetail(db,user,id) {
   const course=await courseAccess(db,user,id,true);
-  const [videos,students,shorts,topics,mountable]=await Promise.all([
+  const [videos,students,shorts,mountable]=await Promise.all([
     all(db,'SELECT v.*, v.course_id<>m.course_id AS mounted, c.title AS source_course, (SELECT count(*) FROM segments s WHERE s.video_id=v.id) AS segment_count, EXISTS(SELECT 1 FROM video_jobs j WHERE j.id=v.id) AS batch_managed, (SELECT count(*) FROM video_mounts WHERE video_id=v.id) AS mount_count FROM course_video_scope m JOIN videos v ON v.id=m.video_id JOIN courses c ON c.id=v.course_id WHERE m.course_id=? ORDER BY v.rowid DESC',id),
     all(db,'SELECT u.id,u.email,u.name FROM enrollments e JOIN users u ON u.id=e.user_id WHERE e.course_id=? ORDER BY u.name',id),
     all(db,'SELECT * FROM shorts WHERE course_id=? ORDER BY rowid DESC',id),
-    all(db,'SELECT question, COUNT(*) AS count FROM questions WHERE course_id=? GROUP BY question ORDER BY count DESC,MAX(created_at) DESC LIMIT 15',id),
     mountChoices(db,user,course)
   ]);
-  return json({course,videos,students,shorts,topics,mountable});
+  return json({course,videos,students,shorts,mountable});
 }
 export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
   try {
@@ -179,8 +180,12 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
     }
     if(get&&route==='faq'){
       const course=await courseAccess(db,user,params.get('course')||'',true);
-      const rows=await all(db,'SELECT query,hits,last_hit FROM faq_cache WHERE course_id=? AND expires>? ORDER BY hits DESC,rowid DESC LIMIT 20',course.id,Date.now());
-      return json({items:rows.map(({query,...row})=>({...row,question:query.slice(query.indexOf(':',query.indexOf(':')+1)+1)}))});
+      return json(await one(db,'SELECT COUNT(*) count,COALESCE(SUM(hits),0) hits FROM faq_cache WHERE course_id=? AND expires>?',course.id,Date.now()));
+    }
+    if(route==='question-feedback'||route==='learning-map'){
+      const course=await courseAccess(db,user,(get?params.get('course'):data.course_id)||'',true);
+      return json(route==='question-feedback'?await teacherQuestionFeedback(env,user,course,get?null:data,params):
+        await manageLearningMap(env,user,course,get?null:data));
     }
     if(get&&route==='detail') return await courseDetail(db,user,params.get('course')||'');
     if(get&&route==='roster-history'){

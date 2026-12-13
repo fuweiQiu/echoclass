@@ -120,7 +120,7 @@ export async function renderShortStudio(root,{api,course,selected}){
     if(data.topics.length)area.append(topics.label,group(
       act('凍結所選主題',()=>mutate('freeze',{question:topics.input.value}),true),
       act('自動挑選主題',()=>mutate('auto',{}))));
-    else area.append(node('p','這門課有學生提問後，才會顯示候選主題。','hint'));
+    else area.append(node('p','學生分享提問後，授課教師就能從候選主題選題。','hint'));
     sidebar.append(area);
     const script=data.scripts.find(s=>s.id===current);
     if(!script){workspace.append(panel('腳本工作區',node('p','選擇一個候選主題開始。','hint')));return;}

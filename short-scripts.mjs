@@ -1,6 +1,7 @@
 import {generateText} from './ai.mjs';
 import {faqKey,faqSignature,faqSimilarity,findEvidence} from './evidence.mjs';
 import {courseRevision} from './video-library.mjs';
+import {canReadSharedQuestions,sharedQuestionScope} from './question-feedback.mjs';
 
 export const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
 export const first=(db,sql,...args)=>statement(db,sql,...args).first();
@@ -14,9 +15,9 @@ export const required=(value,max,label)=>{
   return value.trim();
 };
 
-async function candidates(db,course){
-  const questions=await rows(db,`SELECT q.question,q.user_id FROM questions q JOIN users u ON u.id=q.user_id
-    WHERE q.course_id=? AND u.role='student' ORDER BY q.rowid DESC LIMIT 500`,course);
+async function candidates(db,course,user){
+  if(!canReadSharedQuestions(course,user))return [];
+  const questions=await rows(db,`SELECT q.question,q.user_id ${sharedQuestionScope} ORDER BY q.rowid DESC LIMIT 500`,course.id,user.id);
   const grouped=[];
   for(const q of questions){
     const key=faqKey(q.question),signature=faqSignature(q.question);
@@ -42,17 +43,19 @@ function evidenceFor(segments,question){
 
 export async function freezeScript(db,user,course,data){
   const revision=await courseRevision(db,course.id);
-  const [topics,segments]=await Promise.all([candidates(db,course.id),scriptEvidence(db,course.id)]);
+  const [topics,segments]=await Promise.all([candidates(db,course,user),scriptEvidence(db,course.id)]);
   const selected=data.action==='auto'?topics:topics.filter(topic=>topic.question===data.question);
-  if(!selected.length)fail(422,'目前沒有可用的候選主題。請先收集本課學生的提問。');
+  if(!selected.length)fail(422,'目前沒有候選主題。請等本課學生向授課教師分享提問。');
   const id=crypto.randomUUID();
   for(const topic of selected){
     const evidence=evidenceFor(segments,topic.question);
     if(!evidence.length)continue;
+    const terms=faqSignature(topic.question).terms.filter(term=>evidence.some(segment=>segment.text.includes(term)));
+    const title=terms.slice(0,3).join('、')||evidence[0].title;
     const saved=await run(db,`INSERT INTO shorts(id,course_id,title,script,sources,owner_id,script_state)
       SELECT ?,?,?, '',?,?,'frozen' WHERE COALESCE((SELECT revision FROM course_content_version WHERE course_id=?),0)=?
-        AND EXISTS(SELECT 1 FROM courses WHERE id=? AND teacher_id<>'system' AND (?='admin' OR teacher_id=?))`,
-      id,course.id,topic.question,JSON.stringify(evidence),user.id,course.id,revision,course.id,user.role,user.id);
+        AND EXISTS(SELECT 1 ${sharedQuestionScope} AND q.question=?)`,
+      id,course.id,title,JSON.stringify(evidence),user.id,course.id,revision,course.id,user.id,topic.question);
     if(!saved.meta.changes)fail(409,'課程或教材剛有異動，請重新選題。');
     return {id};
   }
@@ -141,20 +144,21 @@ export async function scriptAction(env,user,course,script,data){
   return {state};
 }
 
-export async function studioData(db,course){
+export async function studioData(db,course,user){
+  const id=course.id;
   const [topics,scripts,versions,reviews,assets]=await Promise.all([
-    candidates(db,course),
-    rows(db,'SELECT id,title,script,sources,script_state,revision,active_version,created_at FROM shorts WHERE course_id=? ORDER BY rowid DESC LIMIT 80',course),
+    candidates(db,course,user),
+    rows(db,'SELECT id,title,script,sources,script_state,revision,active_version,created_at FROM shorts WHERE course_id=? ORDER BY rowid DESC LIMIT 80',id),
     rows(db,`SELECT v.* FROM short_script_versions v JOIN shorts s ON s.id=v.short_id WHERE s.course_id=?
-      ORDER BY v.version DESC`,course),
+      ORDER BY v.version DESC`,id),
     rows(db,`SELECT r.*,u.name reviewer FROM short_script_reviews r JOIN shorts s ON s.id=r.short_id
-      LEFT JOIN users u ON u.id=r.actor_id WHERE s.course_id=? ORDER BY r.rowid DESC`,course),
+      LEFT JOIN users u ON u.id=r.actor_id WHERE s.course_id=? ORDER BY r.rowid DESC`,id),
     rows(db,`SELECT a.id,a.short_id,a.script_version,a.title,a.description,a.mime,a.size,a.synthetic,a.confirmed_at,a.status,
       a.mirror_offset,a.youtube_id,a.privacy_pending,a.provider_error,a.published_at,a.created_at,
       COALESCE((SELECT sum(size) FROM short_asset_parts p WHERE p.asset_id=a.id),0) uploaded_bytes,
       r.decision,r.reason,r.created_at reviewed_at,u.name reviewer
       FROM short_assets a JOIN shorts s ON s.id=a.short_id LEFT JOIN short_asset_reviews r ON r.asset_id=a.id
-      LEFT JOIN users u ON u.id=r.actor_id WHERE s.course_id=? ORDER BY a.rowid DESC`,course)
+      LEFT JOIN users u ON u.id=r.actor_id WHERE s.course_id=? ORDER BY a.rowid DESC`,id)
   ]);
   return {topics,scripts:scripts.map(s=>({...s,sources:JSON.parse(s.sources),
     versions:versions.filter(v=>v.short_id===s.id).map(v=>({...v,storyboard:JSON.parse(v.storyboard)})),
