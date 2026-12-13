@@ -79,8 +79,9 @@ export async function indexEmbeddings(env,course){
   return operations.reduce((n,result)=>n+result.meta.changes,0);
 }
 
-export async function coursePassages(db,course){
-  const {results}=await statement(db,`SELECT ${select} ${available} WHERE ${ready} AND ${inCourse} ORDER BY v.id,s.start`,course).all();
+export async function coursePassages(db,course,video){
+  const {results}=await statement(db,`SELECT ${select} ${available} WHERE ${ready} AND ${inCourse}
+    ${video?'AND v.id=?':''} ORDER BY v.id,s.start,s.id`,course,...(video?[video]:[])).all();
   return results;
 }
 

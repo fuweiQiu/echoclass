@@ -4,6 +4,7 @@ const TTL=15*60*1000;
 const FIVE=5;
 const demoAccounts={
   student:{id:'demo-student',email:'student',name:'展示學生',role:'student'},
+  teacher:{id:'demo-teacher',email:'teacher',name:'展示教師',role:'teacher'},
   admin:{id:'demo-admin',email:'admin',name:'展示管理員',role:'admin'},
 };
 export const json=(data,status=200,headers={})=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}});

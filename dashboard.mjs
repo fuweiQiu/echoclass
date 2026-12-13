@@ -6,20 +6,28 @@ const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const rows=async(db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const courseOwner="teacher_id=? AND teacher_id<>'system'";
 const usable="(j.id IS NULL OR j.status='completed')";
-const studentCourses=`SELECT c.id,c.title,
+const studentCourses=`WITH quizzes AS (
+  SELECT course_id,video_id,MAX(passed) passed FROM video_quiz_attempts WHERE user_id=? AND state='graded'
+  GROUP BY course_id,video_id
+) SELECT c.id,c.title,
   count(DISTINCT CASE WHEN ${usable} THEN m.video_id END) videos,
-  count(DISTINCT CASE WHEN ${usable} AND p.video_id IS NOT NULL THEN m.video_id END) completed
-  FROM enrollments en JOIN courses c ON c.id=en.course_id
+  count(DISTINCT CASE WHEN ${usable} AND p.video_id IS NOT NULL THEN m.video_id END) completed,
+  count(DISTINCT CASE WHEN ${usable} AND q.passed=1 THEN m.video_id END) quizzes_passed,
+  count(DISTINCT CASE WHEN ${usable} AND q.passed=0 THEN m.video_id END) quizzes_failed
+  FROM courses c
+  LEFT JOIN enrollments en ON en.course_id=c.id AND en.user_id=?
   LEFT JOIN course_video_scope m ON m.course_id=c.id
   LEFT JOIN video_jobs j ON j.id=m.video_id
-  LEFT JOIN progress p ON p.user_id=en.user_id AND p.video_id=m.video_id
-  WHERE en.user_id=? AND c.published=1 GROUP BY c.id,c.title ORDER BY c.title`;
+  LEFT JOIN progress p ON p.user_id=? AND p.video_id=m.video_id
+  LEFT JOIN quizzes q ON q.course_id=c.id AND q.video_id=m.video_id
+  WHERE c.published=1 AND (en.user_id IS NOT NULL OR (c.teacher_id='system' AND
+    (p.video_id IS NOT NULL OR q.passed IS NOT NULL))) GROUP BY c.id,c.title ORDER BY c.title`;
 const studentQuestionScope=`FROM questions q JOIN courses c ON c.id=q.course_id
   JOIN enrollments en ON en.course_id=c.id AND en.user_id=q.user_id WHERE q.user_id=? AND c.published=1`;
 
 async function studentDashboard(db,user){
   const [courses,stats,recent,resume]=await Promise.all([
-    rows(db,studentCourses,user.id),
+    rows(db,studentCourses,user.id,user.id,user.id),
     first(db,`SELECT count(*) questions,
       count(CASE WHEN q.created_at>=datetime('now','+8 hours','start of day','weekday 0','-6 days','-8 hours') THEN 1 END) week,
       count(CASE WHEN json_array_length(q.sources)>0 THEN 1 END) answered ${studentQuestionScope}`,user.id),
@@ -89,8 +97,11 @@ export async function dashboardAPI(req,env,user,demos){
   if(req.method!=='GET')return json({error:'不支援此操作。'},405);
   if(user.demo){
     const courses=demos.map(c=>({id:c.id,title:c.title,videos:1,completed:0}));
+    const sampleStats={courses:courses.length,videos:courses.length,segments:demos.reduce((n,c)=>n+c.segments.length,0),questions:0};
+    if(user.role==='teacher')return json({role:user.role,demo:true,stats:sampleStats,references:[],
+      uploads:demos.map(c=>({id:c.id+'-video',title:c.videoTitle,course_title:c.title,course_id:c.id,status:'completed'}))});
     return json(user.role==='admin'?
-      {role:user.role,demo:true,stats:{courses:courses.length,videos:courses.length,segments:demos.reduce((n,c)=>n+c.segments.length,0),questions:0},users:[],usage:[],events:[],services:[],lineLinked:0}:
+      {role:user.role,demo:true,stats:sampleStats,users:[],usage:[],events:[],services:[],lineLinked:0}:
       {role:user.role,demo:true,stats:{week:0,questions:0,answered:0},courses,recent:[]});
   }
   if(user.role==='student')return json(await studentDashboard(env.DB,user));

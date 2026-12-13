@@ -17,7 +17,7 @@ function loadYoutube(){
  }).catch(error=>{youtubeReady=null;throw error;});
  return youtubeReady;
 }
-export function trackPlayback(area,course,video,updated,warn){
+export function trackPlayback(area,course,video,updated,warn,ended){
  const view=crypto.randomUUID();
  let active=true,resource,iframePlayer,last=null,pending=[],opened=null,sending=false,position=0,duration=0;
  const media=area.querySelector('video');
@@ -79,12 +79,13 @@ export function trackPlayback(area,course,video,updated,warn){
   }
   reset();
  }
+ function finishPlayback(){finalSample();if(active)ended?.();}
  if(media){
   resource=()=>({playing:!media.paused&&!media.seeking&&!media.ended&&media.readyState>=2,
    duration:media.duration,position:media.currentTime,speed:media.playbackRate});
   media.addEventListener('playing',sample);
   media.addEventListener('pause',finalSample);
-  media.addEventListener('ended',finalSample);
+  media.addEventListener('ended',finishPlayback);
   media.addEventListener('seeking',reset);
   media.addEventListener('ratechange',reset);
  }else if(frame){
@@ -93,7 +94,7 @@ export function trackPlayback(area,course,video,updated,warn){
    iframePlayer=new YT.Player(frame,{events:{
     onReady:()=>{resource=()=>({playing:iframePlayer.getPlayerState()===1,duration:iframePlayer.getDuration(),
      position:iframePlayer.getCurrentTime(),speed:iframePlayer.getPlaybackRate()});sample();},
-    onStateChange:e=>{if(e.data===1)sample();else if([0,2].includes(e.data))finalSample();else reset();}
+    onStateChange:e=>{if(e.data===1)sample();else if(e.data===0)finishPlayback();else if(e.data===2)finalSample();else reset();}
    }});
   }).catch(err=>{if(active)warn(err.message);});
  }

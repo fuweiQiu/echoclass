@@ -22,7 +22,7 @@ function addPublishedShort(db,id,course='course-2',at='2026-01-01 00:00:00'){
   db.prepare("INSERT INTO short_asset_reviews(asset_id,decision,reason,actor_id) VALUES(?,'approve','','teacher')").run(id);
 }
 
-async function classroom(t){
+async function classroom(t,beforeVideoQuizMigration){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const migration=new URL('../drizzle/',import.meta.url);
@@ -44,7 +44,10 @@ async function classroom(t){
   }
   db.prepare("INSERT INTO questions(id,user_id,course_id,question,answer,sources) VALUES('legacy-q','student','course-2','中位數','教材',?)")
     .run(JSON.stringify([{video_id:'vid-2'}]));
-  for(const file of files.filter(file=>file>='0008_operational_parity.sql'))db.exec(readFileSync(new URL(file,migration),'utf8'));
+  for(const file of files.filter(file=>file>='0008_operational_parity.sql')){
+    if(file==='0011_video_quizzes.sql')beforeVideoQuizMigration?.(db);
+    db.exec(readFileSync(new URL(file,migration),'utf8'));
+  }
   function statement(query,args=[]){
     const sql=db.prepare(query);
     return {bind:(...values)=>statement(query,values),first:()=>sql.get(...args)??null,
@@ -647,14 +650,16 @@ test('the authorized background worker indexes existing cues and invalidates edi
   assert.deepEqual((await request(job,{headers,body:{}})).data,{indexed:1,pending:false});
 });
 
-test('course quizzes generate each new attempt, keep pretest optional and reveal verified citations after grading',async t=>{
+test('video quizzes unlock after watching, scope the evidence, and report pass or fail in both student views',async t=>{
   const {db,env,request,signIn}=await classroom(t);
   const student=await signIn('student'),second=await signIn('second'),teacher=await signIn('teacher');
   const original=globalThis.fetch;
   t.after(()=>{globalThis.fetch=original;});
   env.GEMINI_API_KEY='quiz-test-key';
   const caption='中位數是把資料排序後位在中間的數值。';
-  let generated=0,confirmed=0,rejectReview=false;
+  let generated=0,confirmed=0;
+  db.prepare("INSERT INTO videos VALUES('vid-extra','course-2','另一部影片','/demo.mp4',NULL)").run();
+  db.prepare("INSERT INTO segments VALUES('other-immutable','vid-extra',0,20,'這一部是另一份課程的測驗內容。')").run();
   globalThis.fetch=async (url,options)=>{
     assert.ok(url.endsWith(':generateContent'));
     const payload=JSON.parse(options.body);
@@ -667,44 +672,72 @@ test('course quizzes generate each new attempt, keep pretest optional and reveal
     }else{
       confirmed++;
       assert.deepEqual(data.map(item=>item.quote),[caption]);
-      value={valid:!rejectReview};
+      value={valid:true};
     }
     return Response.json({usageMetadata:{totalTokenCount:140},
       candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(value)}]}}]});
   };
-  const quiz=(course_id,body,user=student)=>request('/api/quiz?course_id='+course_id,{user,body});
-  assert.equal((await quiz('course-2',undefined,second)).status,403);
-  assert.equal((await quiz('course-2',undefined,teacher)).status,403);
+  const quiz=(body,user=student,video='vid-2')=>request('/api/quiz?course_id=course-2&video_id='+video,{user,body});
+  assert.equal((await quiz(undefined,second)).status,403);
+  assert.equal((await quiz(undefined,teacher)).status,403);
   assert.equal((await request('/api/quiz?course_id=demo')).status,403);
-  assert.equal((await quiz('course-2',{action:'start',phase:'post'})).data.code,'QUIZ_PRETEST_REQUIRED');
-  assert.equal((await quiz('course-1',{action:'start',phase:'pre'})).data.code,'QUIZ_NO_MATERIAL');
-
-  const pre=(await quiz('course-2',{action:'start',phase:'pre'})).data;
-  assert.equal(pre.state,'ready',JSON.stringify(pre));
-  assert.deepEqual(Object.keys(pre.items[0]).sort(),['options','question']);
-  assert.deepEqual((await quiz('course-2',{action:'start',phase:'pre'})).data,pre);
-  assert.deepEqual((await quiz('course-2')).data.pre,pre);
+  assert.equal((await quiz({action:'start'},student,'vid-3')).data.code,'QUIZ_VIDEO_DENIED');
+  assert.equal((await quiz({action:'start'})).data.code,'QUIZ_WATCH_REQUIRED');
+  const playback={course_id:'course-2',video_id:'vid-2',view_id:randomUUID()};
+  assert.equal((await request('/api/progress',{user:student,body:{...playback,event:'open'}})).status,200);
+  const complete=await request('/api/progress',{user:student,body:{...playback,event:'tick',duration:50,position:50,ranges:[[0,25],[25,50]]}});
+  assert.equal(complete.data.completed,true);
+  const start={action:'start'};
+  const first=(await quiz(start)).data;
+  assert.equal(first.state,'ready',JSON.stringify(first));
+  assert.deepEqual(Object.keys(first.items[0]).sort(),['options','question']);
+  assert.deepEqual((await quiz(start)).data,first);
+  assert.deepEqual((await quiz()).data.attempt,first);
   assert.equal(generated,1);
-  assert.equal((await quiz('course-2',{action:'submit',id:pre.id,answers:[]})).status,400);
-  const correct=pre.items[0].options.indexOf('排序後正中央的數值');
-  const submit={action:'submit',id:pre.id,answers:[correct]};
-  const graded=(await quiz('course-2',submit)).data;
-  assert.equal(graded.score,1);
-  assert.deepEqual(graded.items[0].source,{video_id:'vid-2',title:'教材 2',start:23,end:41,quote:caption});
-  assert.deepEqual((await quiz('course-2',{...submit,answers:[(correct+1)%4]})).data,graded);
-  const post=(await quiz('course-2',{action:'start',phase:'post'})).data;
-  assert.notEqual(post.items[0].question,pre.items[0].question);
-  db.prepare("INSERT INTO course_content_version VALUES('course-2',1) ON CONFLICT(course_id) DO UPDATE SET revision=revision+1").run();
-  assert.equal((await quiz('course-2',{action:'submit',id:post.id,answers:[0]})).data.code,'QUIZ_CHANGED');
-  assert.equal((await quiz('course-2')).data.pre,null);
+  assert.equal((await quiz({action:'submit',id:first.id,answers:[]})).status,400);
+  const wrong=first.items[0].options.findIndex(option=>option!=='排序後正中央的數值');
+  const unsuccessful=(await quiz({action:'submit',id:first.id,answers:[wrong]})).data;
+  assert.equal(unsuccessful.passed,false);
+  let course=(await request('/api/course?id=course-2',{user:student})).data;
+  assert.deepEqual(course.quiz,{'vid-2':'failed'});
+  const dashboard=async()=>((await request('/api/dashboard',{user:student})).data.courses.find(c=>c.id==='course-2'));
+  assert.equal((await dashboard()).quizzes_failed,1);
 
-  assert.equal((await quiz('course-3',{action:'skip'})).data.pre.state,'skipped');
-  const other=(await quiz('course-3',{action:'start',phase:'post'})).data;
-  assert.equal(other.state,'ready');
-  const wrong=other.items[0].options.findIndex(option=>option!=='排序後正中央的數值');
-  assert.equal((await quiz('course-3',{action:'submit',id:other.id,answers:[wrong]})).data.score,0);
-  rejectReview=true;
-  assert.equal((await quiz('course-3',{action:'start',phase:'post'})).data.code,'QUIZ_GENERATION_FAILED');
-  assert.equal((await quiz('course-3')).data.post.id,other.id);
-  assert.equal(confirmed,4);
+  const retake=(await quiz(start)).data;
+  assert.notEqual(retake.id,first.id);
+  assert.notEqual(retake.items[0].question,first.items[0].question);
+  assert.equal((await quiz()).data.status,'failed');
+  const correct=retake.items[0].options.indexOf('排序後正中央的數值');
+  const submit={action:'submit',id:retake.id,answers:[correct]};
+  const graded=(await quiz(submit)).data;
+  assert.equal(graded.score,1);
+  assert.equal(graded.passed,true);
+  assert.deepEqual(graded.items[0].source,{segment_id:'segment-2',video_id:'vid-2',title:'教材 2',start:23,end:41,quote:caption});
+  assert.deepEqual((await quiz({...submit,answers:[wrong]})).data,graded);
+  assert.deepEqual((await quiz(start)).data,graded);
+  course=(await request('/api/course?id=course-2',{user:student})).data;
+  assert.deepEqual(course.quiz,{'vid-2':'passed'});
+  const done=await dashboard();
+  assert.deepEqual([done.quizzes_passed,done.quizzes_failed,done.videos],[1,0,2]);
+  assert.equal(confirmed,2);
+});
+
+test('single-video legacy post-test results migrate and the demo teacher is confined to sample data',async t=>{
+  const {db,request}=await classroom(t,db=>{
+    const save=db.prepare("INSERT INTO course_quiz_attempts(id,user_id,course_id,revision,phase,state,started_at,items,answers,score) VALUES(?,'student','course-2',0,?,'graded',1,?,'[0]',1)");
+    save.run(randomUUID(),'pre',JSON.stringify([{source:{video_id:'vid-2'}}]));
+    save.run(randomUUID(),'post',JSON.stringify([{source:{video_id:'vid-2'}}]));
+    save.run(randomUUID(),'post',JSON.stringify([{source:{video_id:'vid-2'}},{source:{video_id:'vid-3'}}]));
+  });
+  assert.deepEqual({...db.prepare('SELECT video_id,passed FROM video_quiz_attempts').get()},{video_id:'vid-2',passed:1});
+  assert.equal(db.prepare('SELECT count(*) n FROM course_quiz_attempts').get().n,3);
+  const login=body=>request('/api/login',{body:{email:'teacher',password:'1234',...body}});
+  assert.equal((await login({role:'student'})).status,403);
+  const teacher=await login({role:'teacher'});
+  assert.equal(teacher.data.user.demo,true);
+  const overview=await request('/api/dashboard',{user:teacher});
+  assert.equal(overview.data.role,'teacher');
+  assert.equal(overview.data.uploads.length,4);
+  assert.equal((await request('/api/manage/courses',{user:teacher})).status,403);
+  assert.equal((await request('/api/course?id=course-2',{user:teacher})).status,403);
 });

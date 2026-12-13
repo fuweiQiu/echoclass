@@ -330,15 +330,16 @@
     const d=state.data, course=state.course;
     const signedIn=!!state.user&&!state.user.demo;
     const tracked=signedIn&&state.user.role==="student";
-    const {mountChat,trackPlayback}=await import("/learning-ui.js");
+    const [{mountChat,trackPlayback},quizModule]=await Promise.all([
+      import("/learning-ui.js"),tracked?import("/quiz-ui.js"):null
+    ]);
     if(!root.isConnected||d!==state.data)return;
     const example={"demo":"主鍵和外鍵有什麼差別？","demo-statistics":"中位數是什麼？","demo-python":"字典怎麼用？","demo-media":"如何交叉查證？"}[course.id];
     root.innerHTML =
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
       (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
-      '<section class="panel" id="courseQuiz"><h2>課程小測驗</h2><div id="quizContent">'+(tracked?'載入中…':
-        '<p class="hint"><a href="#login">登入正式學生帳號</a>後可做前測和後測。</p>')+'</div></section>'+
+      (tracked?'<section class="panel" id="courseQuiz" hidden><div class="split"><div><h2>影片小測驗</h2><p class="hint" id="quizState" aria-live="polite"></p></div><button type="button" class="smallbutton" id="quizOpen"></button></div></section>':'')+
       '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p><div id="chat" class="chat" aria-live="polite"></div>'+
       '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
       '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
@@ -347,11 +348,19 @@
       '</section><section class="panel shorts"><h2>複習短片</h2><div id="shorts"></div></section></div></div>';
     const area=root.querySelector("#player");
     let chosen;
+    const showQuiz=quizModule?.mountQuiz(root,{course:course.id,api,onSource,onQuestion(){
+      const question=root.querySelector("#ask textarea");
+      question.scrollIntoView({behavior:"smooth",block:"center"});
+      question.focus({preventScroll:true});
+    },onStatus(video,status){if(root.isConnected){d.quiz[video]=status;drawList();}}});
+    const quizPanel=root.querySelector("#courseQuiz");
+    if(quizPanel)root.querySelector("#quizOpen").onclick=()=>{if(chosen)showQuiz(chosen,d.quiz[chosen.id]);};
     function drawList(){
       const list=root.querySelector("#lessonList");
       list.innerHTML=d.videos.map((v,i)=>
         '<button type="button" data-i="'+i+'" class="'+(same(chosen?.id,v.id)?"active":"")+'">'+ic("play")+
-        '<span>'+e(v.title)+'</span>'+(d.progress.includes(v.id)?ic("check"):"")+'</button>'
+        '<span>'+e(v.title)+(tracked?'<small class="lesson-quiz-status">'+quizModule.quizLabel(d.quiz[v.id])+'</small>':'')+
+        '</span>'+(d.progress.includes(v.id)?ic("check"):"")+'</button>'
       ).join("")||'<p class="hint">目前沒有課程影片。</p>';
       list.querySelectorAll("button").forEach(b=>{b.onclick=()=>choose(d.videos[Number(b.dataset.i)]);});
       const label=root.querySelector("#progressText");
@@ -363,6 +372,15 @@
         const stored=d.watch[chosen.id];
         const watched=root.querySelector("#watchStatus");
         watched.textContent=d.progress.includes(chosen.id)?"已完成":stored?.percent?"已觀看 "+Math.min(79,Math.floor(stored.percent))+"%":"觀看達 80% 即記為完成";
+      }
+      if(quizPanel){
+        quizPanel.hidden=!chosen;
+        const status=d.quiz[chosen?.id];
+        const canOpen=chosen&&(d.progress.includes(chosen.id)||status==='passed'||status==='failed');
+        const entry=root.querySelector("#quizOpen");
+        root.querySelector("#quizState").textContent=quizModule.quizLabel(status)+(canOpen?'':' · 播放完影片後開始');
+        entry.hidden=!canOpen;
+        entry.textContent=status==='passed'?'查看測驗結果':status==='failed'?'查看或重做測驗':'開啟測驗';
       }
     }
     function choose(video,start,auto=false){
@@ -382,6 +400,11 @@
       const alert=root.querySelector("#progressAlert");
       alert.hidden=true;
       if(resume>=1)tell(alert,"已回到上次觀看位置 "+time(resume)+"。");
+      let playbackEnded=false;
+      const offerQuiz=()=>{
+        if(playbackEnded&&root.isConnected&&chosen===video&&d.progress.includes(video.id))
+          showQuiz(video,d.quiz[video.id],true);
+      };
       if(tracked)stopPlayback=trackPlayback(area,course.id,video.id,outcome=>{
         d.watch[video.id]={position:outcome.position,percent:outcome.percent};
         const justCompleted=outcome.completed&&!d.progress.includes(video.id);
@@ -389,8 +412,12 @@
         if(root.isConnected){
           if(justCompleted)drawList();
           else if(chosen?.id===video.id)root.querySelector("#watchStatus").textContent=outcome.completed?"已完成":"已觀看 "+Math.min(79,Math.floor(outcome.percent||0))+"%";
+          offerQuiz();
         }
-      },message=>{if(root.isConnected&&chosen?.id===video.id)tell(alert,message,true);});
+      },message=>{if(root.isConnected&&chosen?.id===video.id)tell(alert,message,true);},()=>{
+        playbackEnded=true;
+        offerQuiz();
+      });
       drawList();
     }
     const initial=destination&&same(destination.course,course.id)?destination:null;
@@ -406,11 +433,6 @@
     stopChat=mountChat(root,{course:course.id,signedIn,api,onSource(source){
       if(!onSource(source))tell(root.querySelector("#askStatus"),"這段引用的來源影片已下架。",true);
     }});
-    if(tracked){
-      const target=root.querySelector("#quizContent");
-      void import("/quiz-ui.js").then(({mountQuiz})=>mountQuiz(target,{course:course.id,api,onSource}))
-        .catch(()=>{if(target.isConnected)target.textContent="暫時無法開啟課程小測驗。";});
-    }
     const shorts=root.querySelector("#shorts");
     const wall="#shorts/"+encodeURIComponent(course.id);
     shorts.innerHTML=d.shorts.length?
@@ -435,6 +457,7 @@
       ...d,
       videos: d.videos || [],
       progress: d.progress || [],
+      quiz: d.quiz || {},
       shorts: d.shorts || [],
     };
     state.data.watch=d.watch||{};
@@ -571,8 +594,15 @@
       finally{b.disabled=false;}
     };
   }
-  function demoManage(root){
-    root.innerHTML=heading("系統管理展示") + '<section class="panel"><h2>展示管理員</h2><p>這裡使用示範資料。正式管理員登入後可管理帳號、課程、教材、公告及問題回報。</p><dl><dt>示範課程</dt><dd>資料庫、統計、Python、媒體素養</dd><dt>教材</dt><dd>4 部影片</dd><dt>公開展示帳號</dt><dd>學生與管理員</dd></dl><a class="btn" href="/?course=demo">查看示範課程</a></section>';
+  async function demoManage(root){
+    const {courses}=await api("/api/courses");
+    if(!root.isConnected)return;
+    const teacher=state.user.role==="teacher";
+    const capability=teacher?"正式教師帳號可建立課程、匯入修課名單及上傳教材。":
+      "正式管理員帳號可管理帳號、課程、教材、公告及問題回報。";
+    root.innerHTML=heading(teacher?"教學管理展示":"系統管理展示")+
+      '<section class="panel"><h2>示範課程</h2><p class="hint">'+capability+'</p><div class="lessonlist">'+
+      courses.map(c=>'<p><a href="#course/'+encodeURIComponent(c.id)+'">'+e(c.title)+'</a></p>').join("")+'</div></section>';
   }
   async function render() {
     stopPlayback?.();stopPlayback=null;stopChat?.();stopChat=null;
@@ -629,7 +659,7 @@
         const {renderShortWall}=await import("/short-ui.js");
         if(root.isConnected)await renderShortWall(root,{api,user:state.user,course:id,clipId:item});
       }
-      else if (page === "manage" && state.user?.demo && state.user.role === "admin") demoManage(root);
+      else if (page === "manage" && state.user?.demo && isStaff()) await demoManage(root);
       else if (page === "manage" && isStaff()) {
         root.innerHTML =
           heading(state.user.role === "admin" ? "系統管理" : "教學管理") +
