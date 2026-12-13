@@ -903,3 +903,12 @@ a.tile:hover {
 .report-screens { display: flex; flex-wrap: wrap; gap: .6rem; padding: .35rem 0; }
 .report-screens img { display: block; width: 5.7rem; height: 4.3rem; object-fit: cover; border: 1px solid var(--line); border-radius: .45rem; }
 @media (max-width: 780px) { .studio-layout { grid-template-columns: 1fr; } }
+.quiz-actions,.quiz-form{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.65rem;}
+.quiz-form h3,.quiz-item{width:100%;}
+.quiz-item{min-width:0;border:1px solid var(--line,#dce6df);border-radius:.65rem;padding:.65rem .85rem;margin:0;}
+.quiz-item legend{font-weight:650;max-width:100%;padding:0 .25rem;}
+.quiz-option{display:flex;align-items:baseline;gap:.55rem;padding:.35rem 0;}
+.quiz-option input{width:auto;flex:none;margin:0;accent-color:#2b6557;}
+.quiz-result{margin:.65rem 0;border:1px solid var(--line,#dce6df);border-radius:.65rem;padding:.65rem .85rem;}
+.quiz-result-item{padding:.65rem 0;margin-top:.45rem;border-top:1px solid var(--line,#dce6df);}
+.quiz-result-item blockquote{margin:.5rem 0;padding:.35rem .65rem;border-left:3px solid #478575;}

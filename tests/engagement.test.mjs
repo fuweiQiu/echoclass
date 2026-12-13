@@ -646,3 +646,65 @@ test('the authorized background worker indexes existing cues and invalidates edi
   malformed=false;
   assert.deepEqual((await request(job,{headers,body:{}})).data,{indexed:1,pending:false});
 });
+
+test('course quizzes generate each new attempt, keep pretest optional and reveal verified citations after grading',async t=>{
+  const {db,env,request,signIn}=await classroom(t);
+  const student=await signIn('student'),second=await signIn('second'),teacher=await signIn('teacher');
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  env.GEMINI_API_KEY='quiz-test-key';
+  const caption='中位數是把資料排序後位在中間的數值。';
+  let generated=0,confirmed=0,rejectReview=false;
+  globalThis.fetch=async (url,options)=>{
+    assert.ok(url.endsWith(':generateContent'));
+    const payload=JSON.parse(options.body);
+    const data=JSON.parse(payload.contents[0].parts[0].text);
+    let value;
+    if(data.passages){
+      assert.deepEqual(data.passages,[{n:1,text:caption}]);
+      value={items:[{n:1,question:'第 '+(++generated)+' 題：何者為中位數的定義？',
+        correct:'排序後正中央的數值',wrong:['最小的數值','最大的數值','所有數值的總和'],quote:caption}]};
+    }else{
+      confirmed++;
+      assert.deepEqual(data.map(item=>item.quote),[caption]);
+      value={valid:!rejectReview};
+    }
+    return Response.json({usageMetadata:{totalTokenCount:140},
+      candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(value)}]}}]});
+  };
+  const quiz=(course_id,body,user=student)=>request('/api/quiz?course_id='+course_id,{user,body});
+  assert.equal((await quiz('course-2',undefined,second)).status,403);
+  assert.equal((await quiz('course-2',undefined,teacher)).status,403);
+  assert.equal((await request('/api/quiz?course_id=demo')).status,403);
+  assert.equal((await quiz('course-2',{action:'start',phase:'post'})).data.code,'QUIZ_PRETEST_REQUIRED');
+  assert.equal((await quiz('course-1',{action:'start',phase:'pre'})).data.code,'QUIZ_NO_MATERIAL');
+
+  const pre=(await quiz('course-2',{action:'start',phase:'pre'})).data;
+  assert.equal(pre.state,'ready',JSON.stringify(pre));
+  assert.deepEqual(Object.keys(pre.items[0]).sort(),['options','question']);
+  assert.deepEqual((await quiz('course-2',{action:'start',phase:'pre'})).data,pre);
+  assert.deepEqual((await quiz('course-2')).data.pre,pre);
+  assert.equal(generated,1);
+  assert.equal((await quiz('course-2',{action:'submit',id:pre.id,answers:[]})).status,400);
+  const correct=pre.items[0].options.indexOf('排序後正中央的數值');
+  const submit={action:'submit',id:pre.id,answers:[correct]};
+  const graded=(await quiz('course-2',submit)).data;
+  assert.equal(graded.score,1);
+  assert.deepEqual(graded.items[0].source,{video_id:'vid-2',title:'教材 2',start:23,end:41,quote:caption});
+  assert.deepEqual((await quiz('course-2',{...submit,answers:[(correct+1)%4]})).data,graded);
+  const post=(await quiz('course-2',{action:'start',phase:'post'})).data;
+  assert.notEqual(post.items[0].question,pre.items[0].question);
+  db.prepare("INSERT INTO course_content_version VALUES('course-2',1) ON CONFLICT(course_id) DO UPDATE SET revision=revision+1").run();
+  assert.equal((await quiz('course-2',{action:'submit',id:post.id,answers:[0]})).data.code,'QUIZ_CHANGED');
+  assert.equal((await quiz('course-2')).data.pre,null);
+
+  assert.equal((await quiz('course-3',{action:'skip'})).data.pre.state,'skipped');
+  const other=(await quiz('course-3',{action:'start',phase:'post'})).data;
+  assert.equal(other.state,'ready');
+  const wrong=other.items[0].options.findIndex(option=>option!=='排序後正中央的數值');
+  assert.equal((await quiz('course-3',{action:'submit',id:other.id,answers:[wrong]})).data.score,0);
+  rejectReview=true;
+  assert.equal((await quiz('course-3',{action:'start',phase:'post'})).data.code,'QUIZ_GENERATION_FAILED');
+  assert.equal((await quiz('course-3')).data.post.id,other.id);
+  assert.equal(confirmed,4);
+});

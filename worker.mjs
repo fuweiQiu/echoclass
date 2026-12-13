@@ -15,6 +15,7 @@ import {reportsAPI} from './reports.mjs';
 import {youtubeURL} from './youtube.mjs';
 import {processorAPI} from './video-processor.mjs';
 import {healthAPI} from './service-health.mjs';
+import {quizAPI} from './quizzes.mjs';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -73,6 +74,7 @@ async function application(req,env,ctx){
  const body=req.method==='POST'?await req.json():null;
  const course=String(body?.course_id||url.searchParams.get('course_id')||(p==='/api/course'?url.searchParams.get('id'):'')||'');
  if(!course||!await canReadCourse(db,await readCourse(db,course),user))return json({error:'這門課尚未開放，或你目前沒有修課資格。',code:'COURSE_ACCESS_DENIED',sources:[]},403);
+ if(p==='/api/quiz'&&['GET','POST'].includes(req.method))return quizAPI(env,course,user,body);
  if(p==='/api/course'&&req.method==='GET'){
   const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
   const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
