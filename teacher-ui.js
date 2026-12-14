@@ -20,6 +20,20 @@ async function call(name,data){
   let result;try{result=await res.json();}catch{throw new Error('伺服器未回傳資料');}
   if(!res.ok)throw new Error(result.error||'操作未完成');return result;
 }
+const courseSubjects=[
+  ['database',/資料庫|\bSQL\b|database/i],
+  ['statistics',/統計|資料分析|數據|statistics/i],
+  ['code',/Python|程式|programming/i],
+  ['media',/媒體|查證|media/i],
+];
+function courseIcon(subject){
+  const icon=h('div',undefined,'course-banner-icon');
+  const mark=h('span',subject==='code'?'</>':undefined,'course-banner-mark');
+  icon.setAttribute('aria-hidden','true');
+  if(subject==='statistics')mark.append(h('i'),h('i'),h('i'));
+  icon.append(mark);
+  return icon;
+}
 function installStyles(){
  if(document.getElementById('ce-author-styles'))return;
  const s=h('style');s.id='ce-author-styles';s.textContent=`
@@ -38,12 +52,13 @@ function installStyles(){
 .ce-author .ce-row:first-child{border-top:0}.ce-author .ce-note{font-size:.93rem;color:#415860;margin:.3rem 0 .7rem}
 .ce-author .ce-state{border-radius:8px;background:#e6f3f0;color:#205951;padding:.5rem .8rem}
 .ce-author .ce-state:empty{display:none}.ce-author .ce-error{background:#ffecea;color:#832c27}
-.ce-author details{margin:.65rem 0}.ce-author summary{cursor:pointer;color:#0c6467}.ce-author pre{font:inherit;white-space:pre-wrap;color:#213941}.ce-author .ce-courses{display:flex;align-items:end;flex-wrap:wrap;gap:.6rem}.ce-author .ce-courses label{flex:1 1 240px}
+.ce-author details{margin:.65rem 0}.ce-author summary{cursor:pointer;color:#0c6467}.ce-author pre{font:inherit;white-space:pre-wrap;color:#213941}
 `;document.head.append(s);
 }
 window.renderManage=async function renderManage(container,user,selection={}){
   installStyles();
-  const shell=h('div',undefined,'ce-author ce-rows'),picker=h('div',undefined,'ce-courses'),tabs=h('nav',undefined,'ce-tabs'),notice=h('div',undefined,'ce-state'),body=h('div',undefined,'ce-rows');
+  const shell=h('div',undefined,'ce-author ce-rows'),picker=h('section',undefined,'course-banner'),tabs=h('nav',undefined,'ce-tabs'),notice=h('div',undefined,'ce-state'),body=h('div',undefined,'ce-rows');
+  picker.setAttribute('aria-label','目前課程與切換');
   notice.setAttribute('role','status');tabs.setAttribute('aria-label','管理功能');
   container.replaceChildren(shell);shell.append(h('h2',user.role==='admin'?'教務管理':'教師工作台'),picker,tabs,notice,body);
   let courseId=selection.courseId||'',mode=selection.shortId?'教學短片':'教材',detail,version=0,teachers=[];
@@ -53,6 +68,49 @@ window.renderManage=async function renderManage(container,user,selection={}){
   function btn(text,act,secondary=false){
     const b=h('button',text,secondary?'secondary':'');b.type='button';
     b.onclick=async()=>{b.disabled=true;message('');try{await act();}catch(e){message(e.message,true);}finally{b.disabled=false;}};return b;
+  }
+  function renderCourseBanner(courses){
+    const restoreFocus=picker.querySelector('select')===document.activeElement;
+    const course=mode==='新增'?null:courses.find(item=>item.id===courseId);
+    const subject=courseSubjects.find(([,pattern])=>pattern.test(course?.title||''))?.[0]||'general';
+    const identity=h('div',undefined,'course-banner-identity');
+    const heading=h('div',undefined,'course-banner-heading');
+    const label=h('div',undefined,'course-banner-label');
+    if(course){
+      label.append(h('span','目前課程'),h('span',courseStates[course.published],'course-banner-status'));
+      heading.append(label);
+    }
+    heading.append(h('h3',course?.title||(mode==='新增'?'新增課程':'尚未建立課程')));
+    identity.append(courseIcon(subject),heading);
+
+    const controls=h('div',undefined,'course-banner-controls');
+    const options=courses.map(c=>[
+      c.id,c.title+'（'+courseStates[c.published]+'）'+(user.role==='admin'&&c.teacher_name?' · '+c.teacher_name:''),
+    ]);
+    if(!course)options.unshift(['','選擇既有課程']);
+    let choice;
+    if(courses.length){
+      choice=select('切換課程',options,course?.id||'');
+      if(!course)choice.el.options[0].disabled=true;
+      choice.el.onchange=async()=>{
+        courseId=choice.el.value;
+        mode='教材';
+        message('');
+        renderCourseBanner(courses);
+        try{await refresh();}catch(e){message(e.message,true);}
+      };
+      controls.append(choice.wrap);
+    }
+    if(courses.length&&mode!=='新增'){
+      controls.append(btn('新增課程',()=>{
+        mode='新增';
+        renderCourseBanner(courses);
+        return refresh();
+      },true));
+    }
+    picker.dataset.subject=subject;
+    picker.replaceChildren(identity,controls);
+    if(restoreFocus)choice?.el.focus({preventScroll:true});
   }
   function form(fields,label,act){const f=h('form',undefined,'ce-group');const b=h('button',label);b.type='submit';f.append(...fields,b);
     f.onsubmit=async e=>{e.preventDefault();b.disabled=true;message('');try{await act();}catch(err){message(err.message,true);}finally{b.disabled=false;}};return f;}
@@ -235,13 +293,13 @@ window.renderManage=async function renderManage(container,user,selection={}){
   }
   async function refresh(){
     const token=++version;
+    tabs.replaceChildren();
+    body.replaceChildren(note('載入中…'));
     const [courses,assignable]=await Promise.all([call('courses'),user.role==='admin'?call('teachers'):[]]);
     if(token!==version)return;
     teachers=assignable;
     if(!courses.some(c=>c.id===courseId))courseId=courses[0]?.id||'';
-    const choice=select('目前課程',courses.map(c=>[c.id,c.title+'（'+courseStates[c.published]+'）'+(user.role==='admin'&&c.teacher_name?' · '+c.teacher_name:'')]),courseId);
-    choice.el.onchange=async()=>{courseId=choice.el.value;mode='教材';try{await refresh();}catch(e){message(e.message,true);}};
-    picker.replaceChildren(...(courses.length?[choice.wrap]:[]),btn('新增課程',()=>{mode='新增';return refresh();}));
+    renderCourseBanner(courses);
     const views=[...(courseId?['教材','修課名單',...(user.role==='teacher'?['提問回饋']:[]),'學習地圖','教學短片','課程設定']:[]),
       ...(user.role==='admin'?['全站管理']:[])];
     tabs.replaceChildren(...views.map(v=>btn(v,()=>{mode=v;return refresh();},v!==mode)));
