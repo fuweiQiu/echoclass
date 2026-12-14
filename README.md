@@ -2,6 +2,16 @@
 
 在課程影片旁提問，從答案直接跳回講解片段。公開首頁附四門原創示範課，訪客可直接試用。正式課程、上傳影片與短片由伺服器依角色及修課名單授權。
 
+## 線上 Demo
+
+開啟[回課 EchoClass](https://echoclass-study-1217.qiu1013.chatgpt.site/)，免登入即可瀏覽四間公開教室。
+
+- [Python 入門](https://echoclass-study-1217.qiu1013.chatgpt.site/#course/demo-python)可以展示分章節的教室、可點選的分支學習地圖，以及三支附繁體字幕的入門影片。
+- [資料庫入門](https://echoclass-study-1217.qiu1013.chatgpt.site/#course/demo)可以示範提問「主鍵和外鍵有什麼差別？」並點擊答案中的時間碼回到影片。
+- [統計入門](https://echoclass-study-1217.qiu1013.chatgpt.site/#course/demo-statistics)與[媒體素養](https://echoclass-study-1217.qiu1013.chatgpt.site/#course/demo-media)也可直接看影片和提問。
+
+需要瀏覽不同角色的示範頁面時，可查看下方的展示帳號。[FEATURES.md](FEATURES.md) 記錄各項功能與展示流程。
+
 ## 啟動
 
 使用 Node.js 24。
@@ -24,9 +34,6 @@ npm start
 ## 部署與交付
 
 來源是可直接執行的 Node.js 及 SQLite 系統，同一份程式也能建置為 Sites 的 Cloudflare Worker，D1 儲存課程與會員資料，R2 儲存影片。部署檔由 `npm run build` 生成於 `dist`。部署網址改變時，建置前設定 `SITE_ORIGIN` 重新產生 QR Code。金鑰、管理員設定碼、本機資料庫及使用者上傳內容均不應提交到 GitHub。
-
-公開展示網址：https://echoclass-study-1217.qiu1013.chatgpt.site
-
 
 ## 帳號與密碼重設
 
