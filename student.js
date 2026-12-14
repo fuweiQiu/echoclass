@@ -304,7 +304,7 @@
       ) +
       "</div>";
   }
-  function player(url, start = 0, autoplay = false, tracked = false) {
+  function player(url, start = 0, autoplay = false, tracked = false, captions) {
     const src = safeUrl(url);
     if (!src) return '<p class="notice">這支影片尚未提供播放來源。</p>';
     const id = yt(src);
@@ -319,10 +319,11 @@
         (tracked ? '&amp;enablejsapi=1&amp;origin=' + encodeURIComponent(location.origin) : '') +
         '"></iframe>'
       );
+    const subtitle=safeUrl(captions||"");
     return (
       '<video class="media" controls playsinline preload="metadata" src="' +
       e(src) +
-      '"></video>'
+      '">'+(subtitle?'<track kind="captions" srclang="zh-TW" label="繁體中文" src="'+e(subtitle)+'">':'')+'</video>'
     );
   }
   let stopPlayback,stopChat;
@@ -430,7 +431,7 @@
       if(!video){area.replaceChildren();drawList();return;}
       const resume=start===undefined&&tracked&&!d.progress.includes(video.id)?d.watch[video.id]?.position||0:0;
       const seek=start??resume;
-      area.innerHTML=player(video.url,seek,auto,tracked);
+      area.innerHTML=player(video.url,seek,auto,tracked,video.captions);
       const native=area.querySelector("video");
       if(native){
         native.addEventListener("loadedmetadata",()=>{

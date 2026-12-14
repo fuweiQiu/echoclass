@@ -30,9 +30,9 @@ const demoOutlines = {
   ],
   'demo-python': [
     ['開始寫 Python', [
-      ['setup','安裝 Python，執行第一支程式',[]],
-      ['types','變數與基本資料型態',['setup']],
-      ['strings','字串',['types']],
+      ['setup','安裝 Python，執行第一支程式',[],'python-first-program'],
+      ['types','變數與基本資料型態',['setup'],'python-variables-types'],
+      ['strings','字串',['types'],'python-string-basics'],
       ['numbers','整數與浮點數',['types']],
       ['expressions','輸入、輸出與運算',['strings','numbers']],
     ]],
@@ -62,8 +62,9 @@ function demoOutline(course) {
   for (const [title,lessons] of demoOutlines[course]) {
     const id='chapter-'+(chapters.length+1);
     chapters.push({id,title});
-    for (const [lessonId,name,prerequisites,hasVideo] of lessons) {
-      nodes.push({id:lessonId,title:name,chapterId:id,prerequisites,videoId:hasVideo?course+'-video':null,start:0});
+    for (const [lessonId,name,prerequisites,source] of lessons) {
+      const videoId=typeof source==='string'?source:source?course+'-video':null;
+      nodes.push({id:lessonId,title:name,chapterId:id,prerequisites,videoId,start:0});
     }
   }
   return {version:2,chapters,nodes};

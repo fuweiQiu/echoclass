@@ -22,7 +22,7 @@ function addPublishedShort(db,id,course='course-2',at='2026-01-01 00:00:00'){
   db.prepare("INSERT INTO short_asset_reviews(asset_id,decision,reason,actor_id) VALUES(?,'approve','','teacher')").run(id);
 }
 
-async function classroom(t,beforeVideoQuizMigration){
+async function classroom(t,beforeVideoQuizMigration,app=worker){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const migration=new URL('../drizzle/',import.meta.url);
@@ -79,7 +79,7 @@ async function classroom(t,beforeVideoQuizMigration){
   const env={DB,FILES,LINE_CHANNEL_SECRET:secret,LINE_CHANNEL_ACCESS_TOKEN:'test-token',LINE_BOT_ID:'@mock'};
   async function request(path,{user,body,raw,method=body===undefined&&raw===undefined?'GET':'POST',headers}={}){
     const session=user?(await user)?.cookie:'';
-    const response=await worker.fetch(new Request(origin+path,{method,
+    const response=await app.fetch(new Request(origin+path,{method,
       headers:{...(session?{cookie:session}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:raw!==undefined?{body:raw}:{})}),env);
     const contentType=response.headers.get('content-type')??'';
     return {status:response.status,data:contentType.includes('application/json')?await response.json():new Uint8Array(await response.arrayBuffer()),
@@ -896,7 +896,36 @@ test('chapter maps publish video lessons and placeholders without replacing exis
   const demo=(await request('/api/course?id=demo-python')).data;
   assert.ok(demo.chapters.length>=3);
   assert.ok(demo.learningMap.nodes.some(node=>node.prerequisites.length>1));
-  assert.equal(demo.learningMap.nodes.filter(node=>node.videoId).length,1);
+  assert.equal(demo.learningMap.nodes.filter(node=>node.videoId).length,4);
+});
+
+test('the opening quarter of every public demo has playable indexed material',async t=>{
+  const {default:demoWorker}=await import('../dist/server/index.js?public-intro');
+  const {db,request}=await classroom(t,undefined,demoWorker);
+  for(const id of ['demo','demo-media','demo-statistics','demo-python']){
+    const response=await request('/api/course?id='+id);
+    assert.equal(response.status,200);
+    const {learningMap,videos}=response.data;
+    const opening=learningMap.nodes.slice(0,Math.ceil(learningMap.nodes.length/4));
+    for(const node of opening){
+      const video=videos.find(item=>item.id===node.videoId);
+      assert.ok(video,'missing opening lesson '+id+' / '+node.id);
+      const media=await request(video.url,{headers:{Range:'bytes=0-63'}});
+      assert.equal(media.status,206);
+      assert.equal(media.headers.get('content-type'),'video/mp4');
+      assert.equal(media.data.length,64);
+      assert.ok(db.prepare('SELECT id FROM segments WHERE video_id=?').get(video.id));
+      if(id==='demo-python'){
+        const captions=await request(video.captions);
+        assert.equal(captions.status,200);
+        assert.match(captions.headers.get('content-type'),/^text\/vtt/);
+        assert.match(new TextDecoder().decode(captions.data),/^WEBVTT\n\n00:00:00\.000 -->/);
+      }
+    }
+  }
+  const answer=await request('/api/ask',{body:{course_id:'demo-python',question:'True 和 False 代表什麼？'}});
+  assert.equal(answer.data.status,'answered');
+  assert.ok(answer.data.sources.some(item=>item.video_id==='python-variables-types'));
 });
 
 test('formal students keep public demo questions in the dashboard and can see why sharing needs an instructor',async t=>{

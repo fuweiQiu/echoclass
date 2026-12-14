@@ -1,6 +1,6 @@
 import { line,lineEnabled } from './line.mjs';
 import { manage } from './teacher.mjs';
-import { assets,demos } from './generated.mjs';
+import { assets,demos,introVideos } from './generated.mjs';
 import { accountAPI, json, resetEnabled, resolveSession } from './accounts.mjs';
 import { mediaJobs } from './video-jobs.mjs';
 import { chatAPI } from './conversations.mjs';
@@ -22,6 +22,7 @@ import {classroomChapters} from './classroom-outline.js';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
+const introById=new Map(introVideos.map(video=>[video.id,video]));
 let seeded;
 async function seed(db){
  const insert=(sql,...args)=>db.prepare(sql).bind(...args);
@@ -31,7 +32,17 @@ async function seed(db){
     insert('INSERT OR IGNORE INTO videos(id,course_id,title,url) VALUES(?,?,?,?)',video,demo.id,demo.videoTitle,'/'+demo.id+'.mp4'),
     ...demo.segments.map((s,i)=>insert('INSERT OR IGNORE INTO segments VALUES(?,?,?,?,?)',demo.id+'-'+i,video,s.start,s.end,s.text))];
  });
- await db.batch(values);
+ const intro=introVideos.flatMap(video=>[
+  insert(`INSERT INTO course_content_version
+    SELECT id,1 FROM courses WHERE id=? AND public_demo=1 AND NOT EXISTS(SELECT 1 FROM videos WHERE id=?)
+    ON CONFLICT(course_id) DO UPDATE SET revision=revision+1`,video.courseId,video.id),
+  insert('INSERT OR IGNORE INTO videos(id,course_id,title,url) SELECT ?,id,?,? FROM courses WHERE id=? AND public_demo=1',
+    video.id,video.title,video.url,video.courseId),
+  ...video.segments.map((s,i)=>insert(`INSERT OR IGNORE INTO segments
+    SELECT ?,id,?,?,? FROM videos WHERE id=? AND course_id=? AND url=?`,
+  video.id+'-cue-'+i,s.start,s.end,s.text,video.id,video.courseId,video.url)),
+ ]);
+ await db.batch([...values,...intro]);
 }
 function serveAsset(path,request){
  const asset=assets[path==='/'||path==='/admin'||path==='/admin/'?'/index.html':path]; if(!asset)return null;
@@ -84,7 +95,10 @@ async function application(req,env,ctx){
  if(p==='/api/question-sharing'&&['GET','POST'].includes(req.method))
   return json(await studentQuestionShares(env,user,course,body,url.searchParams));
  if(p==='/api/course'&&req.method==='GET'){
-  const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
+  const videos=(await all(db,visibleVideosSQL+' ORDER BY v.rowid',course)).map(video=>{
+    const intro=introById.get(video.id);
+    return intro?.url===video.url?{...video,captions:intro.captions}:video;
+  });
   const learningMap=await publishedLearningMap(db,course);
   const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
   return json({course:await first(db,`SELECT c.id,c.title,c.description,c.public_demo,u.name teacher_name

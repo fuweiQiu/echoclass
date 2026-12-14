@@ -12,6 +12,10 @@ const hash=crypto.createHash('sha256').update(fs.readFileSync(secretPath,'utf8')
 const assets={};
 const moreDemos=JSON.parse(fs.readFileSync('demo-lessons.json','utf8'));
 const demoData=JSON.parse(fs.readFileSync('demo-segments.json','utf8'));
+const introData=JSON.parse(fs.readFileSync('intro-segments.json','utf8'));
+const introVideos=JSON.parse(fs.readFileSync('intro-lessons.json','utf8')).map(({id,courseId,title})=>({
+ id,courseId,title,url:'/intro-media/'+id+'.mp4',captions:'/intro-media/'+id+'.vtt',segments:introData[id]
+}));
 for(const lesson of moreDemos){
  const key='/'+lesson.id+'.mp4';
  assets[key]={type:'video/mp4',binary:true,data:fs.readFileSync('.'+key,'base64')};
@@ -28,6 +32,13 @@ for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8'
  assets['/'+name]={data,type,binary};
 }
 const add=(url,type,data)=>assets[url]={type,data};
+for(const lesson of introVideos){
+ assets[lesson.url]={type:'video/mp4',binary:true,data:fs.readFileSync('.'+lesson.url,'base64')};
+ const time=seconds=>new Date(Math.round(seconds*1000)).toISOString().slice(11,23);
+ const cues=lesson.segments.map(({start,end,text})=>time(start)+' --> '+time(end)+'\n'+
+   text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'));
+ add(lesson.captions,'text/vtt; charset=utf-8','WEBVTT\n\n'+cues.join('\n\n')+'\n');
+}
 add('/classroom-outline.js','text/javascript; charset=utf-8',fs.readFileSync('classroom-outline.js','utf8'));
 add('/classroom-graph.js','text/javascript; charset=utf-8',fs.readFileSync('classroom-graph.js','utf8'));
 add('/manifest.webmanifest','application/manifest+json',JSON.stringify({id:'/',name:'回課 EchoClass',short_name:'回課',lang:'zh-Hant',start_url:'/',display:'standalone',theme_color:'#263c37',background_color:'#f7f9f6',icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}));
@@ -40,7 +51,7 @@ add('/line-qr.js','text/javascript; charset=utf-8',qr.outputFiles[0].text);
 const site=process.env.SITE_ORIGIN||'https://echoclass-study-1217.qiu1013.chatgpt.site';
 await QRCode.toFile('class-qr.png',site,{width:640,margin:4});
 assets['/class-qr.png']={type:'image/png',binary:true,data:fs.readFileSync('class-qr.png','base64')};
-fs.writeFileSync('generated.mjs','export const assets='+JSON.stringify(assets)+';\nexport const demos='+JSON.stringify(demos)+';\nexport const bootstrapHash='+JSON.stringify(hash)+';\n');
+fs.writeFileSync('generated.mjs','export const assets='+JSON.stringify(assets)+';\nexport const demos='+JSON.stringify(demos)+';\nexport const introVideos='+JSON.stringify(introVideos)+';\nexport const bootstrapHash='+JSON.stringify(hash)+';\n');
 const schema=[baseSchema,extraSchema,lineSchema].join('\n').split(';').map(s=>s.trim()).filter(Boolean).join(';\n--> statement-breakpoint\n')+';\n';
 fs.mkdirSync('drizzle/meta',{recursive:true});
 fs.writeFileSync('drizzle/0000_classroom.sql',schema);
