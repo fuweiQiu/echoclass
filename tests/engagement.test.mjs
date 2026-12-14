@@ -856,6 +856,49 @@ test('course maps validate JSON dependencies and course scope, and only publish 
   assert.deepEqual((await readClassroom()).data.learningMap,final.data.draft);
 });
 
+test('chapter maps publish video lessons and placeholders without replacing existing media',async t=>{
+  const {db,request,signIn}=await classroom(t);
+  const teacher=await signIn('teacher'),student=await signIn('student');
+  const course_id='course-2',path='/api/manage/learning-map';
+  const manage=body=>request(path,{user:teacher,body:{course_id,...body}});
+  const readClassroom=()=>request('/api/course?id='+course_id,{user:student});
+  db.prepare("INSERT INTO videos(id,course_id,title,url) VALUES('vid-extra',?,'補充影片','/demo.mp4')").run(course_id);
+  const before=await readClassroom();
+  assert.deepEqual(before.data.chapters[0].lessons.map(item=>item.videoId),['vid-2','vid-extra']);
+  const map={version:2,chapters:[{id:'start',title:'基礎'},{id:'next',title:'進階'},{id:'apply',title:'實作'}],nodes:[
+    {id:'intro',title:'先認識統計',chapterId:'start',videoId:'vid-2',start:23,prerequisites:[]},
+    {id:'compare',title:'比較不同資料集',chapterId:'next',videoId:null,prerequisites:['intro'],position:{x:108,y:144}},
+  ]};
+  for(const invalid of [
+    {...map.nodes[1],chapterId:'unknown'},
+    {...map.nodes[1],videoId:'vid-3'},
+    {...map.nodes[1],position:{x:0,y:-1}},
+  ]){
+    assert.equal((await manage({action:'save',revision:0,map:{...map,nodes:[map.nodes[0],invalid]}})).status,400);
+  }
+  const saved=await manage({action:'save',revision:0,map});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.deepEqual(saved.data.draft.nodes[1].position,{x:108,y:144});
+  assert.equal(saved.data.draft.nodes[1].videoId,null);
+  assert.equal((await readClassroom()).data.learningMap,null);
+  assert.equal((await manage({action:'publish',revision:1})).status,200);
+  const released=(await readClassroom()).data;
+  assert.deepEqual(released.chapters.map(item=>item.title),['基礎','進階','實作','其他課程影片']);
+  assert.deepEqual(released.chapters[0].lessons[0],{id:'intro',title:'先認識統計',videoId:'vid-2',start:23});
+  assert.equal(released.chapters[1].lessons[0].videoId,null);
+  assert.deepEqual(released.chapters[2].lessons,[]);
+  assert.equal(released.chapters[3].lessons[0].videoId,'vid-extra');
+  assert.deepEqual(released.videos,before.data.videos);
+
+  db.prepare("DELETE FROM videos WHERE id='vid-2'").run();
+  assert.equal((await readClassroom()).data.chapters[0].lessons[0].videoId,null);
+  db.prepare("INSERT OR IGNORE INTO courses(id,title,teacher_id,published,public_demo) VALUES('demo-python','Python 入門','system',1,1)").run();
+  const demo=(await request('/api/course?id=demo-python')).data;
+  assert.ok(demo.chapters.length>=3);
+  assert.ok(demo.learningMap.nodes.some(node=>node.prerequisites.length>1));
+  assert.equal(demo.learningMap.nodes.filter(node=>node.videoId).length,1);
+});
+
 test('formal students keep public demo questions in the dashboard and can see why sharing needs an instructor',async t=>{
   const {db,request,signIn}=await classroom(t);
   const student=await signIn('student'),other=await signIn('second');

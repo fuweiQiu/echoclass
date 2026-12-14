@@ -1,74 +1,84 @@
 import {generateMeteredJSON} from './ai.mjs';
 import {coursePassages} from './semantic-index.mjs';
 import {courseRevision,visibleVideosSQL} from './video-library.mjs';
+import {editableOutline, MAP_NODE_LIMIT, suggestedOutline, validateLearningMap as parseMap} from './classroom-outline.js';
 
 const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const first=(db,sql,...args)=>statement(db,sql,...args).first();
 const rows=async(db,sql,...args)=>(await statement(db,sql,...args).all()).results;
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
-const schemaVersion=1;
-const maxNodes=40;
-const idPattern=/^[a-z\d_-]{1,64}$/i;
 const scopeSQL="EXISTS(SELECT 1 FROM courses WHERE id=? AND teacher_id<>'system' AND (?='admin' OR teacher_id=?))";
 const revisionSQL='COALESCE((SELECT revision FROM course_content_version WHERE course_id=?),0)';
-const demoMaps={
-  demo:[['主鍵唯一識別資料',0],['外鍵連接資料表',12.2],['檢查參照完整性',38.7]],
-  'demo-statistics':[['用平均數描述資料',0],['排序找中位數',23.6],['觀察離群值的影響',50]],
-  'demo-python':[['整理清單',0],['用字典對應鍵和值',27.2],['選擇合適的資料結構',54.4]],
-  'demo-media':[['追查消息來源',0],['確認日期與脈絡',27.2],['比對獨立來源',54.4]]
+const demoOutlines = {
+  demo: [
+    ['資料表與關聯', [
+      ['keys','主鍵與外鍵',[],true],
+      ['relationships','一對多與多對多',['keys']],
+    ]],
+    ['查詢與實作', [
+      ['queries','SQL 查詢入門',['keys']],
+      ['practice','選課資料庫實作',['relationships','queries']],
+    ]],
+  ],
+  'demo-statistics': [
+    ['描述資料', [
+      ['center','平均數、中位數與離群值',[],true],
+      ['spread','變異數與標準差',['center']],
+      ['chart','用圖表看資料分布',['center']],
+    ]],
+    ['資料判讀', [['practice','比較兩組分數的分布',['spread','chart']]]],
+  ],
+  'demo-python': [
+    ['開始寫 Python', [
+      ['setup','安裝 Python，執行第一支程式',[]],
+      ['types','變數與基本資料型態',['setup']],
+      ['strings','字串',['types']],
+      ['numbers','整數與浮點數',['types']],
+      ['expressions','輸入、輸出與運算',['strings','numbers']],
+    ]],
+    ['程式流程與容器', [
+      ['conditions','if 條件判斷',['expressions']],
+      ['loops','for 與 while 迴圈',['expressions']],
+      ['collections','清單、索引與字典',['conditions','loops'],true],
+    ]],
+    ['函式與實作', [
+      ['functions','用 def 定義函式',['collections']],
+      ['project','小專題：成績統計器',['functions']],
+    ]],
+  ],
+  'demo-media': [
+    ['查證方法', [
+      ['sources','網路消息的三步查證',[],true],
+      ['images','圖片反向搜尋',['sources']],
+      ['context','辨識來源與脈絡',['sources']],
+    ]],
+    ['查證實作', [['practice','拆解一則轉傳訊息',['images','context']]]],
+  ],
 };
 
-function parseMap(input,videos){
-  if(typeof input==='string'){
-    if(input.length>64000)fail(413,'學習地圖 JSON 最多 64,000 字元。');
-    try{input=JSON.parse(input.replace(/^\uFEFF/,''));}
-    catch{fail(400,'無法讀取 JSON，請檢查檔案格式。');}
+function demoOutline(course) {
+  if (!Object.hasOwn(demoOutlines,course)) return null;
+  const chapters=[],nodes=[];
+  for (const [title,lessons] of demoOutlines[course]) {
+    const id='chapter-'+(chapters.length+1);
+    chapters.push({id,title});
+    for (const [lessonId,name,prerequisites,hasVideo] of lessons) {
+      nodes.push({id:lessonId,title:name,chapterId:id,prerequisites,videoId:hasVideo?course+'-video':null,start:0});
+    }
   }
-  if(input?.version!==schemaVersion||!Array.isArray(input.nodes)||!input.nodes.length||input.nodes.length>maxNodes)
-    fail(400,'需要 version 為 1 且含 1 至 40 個 nodes 的學習地圖。');
-  const allowed=new Set(videos.map(v=>v.id));
-  const nodes=input.nodes.map((node,i)=>{
-    const label='第 '+(i+1)+' 個節點';
-    const title=typeof node?.title==='string'?node.title.trim():'';
-    const description=node?.description??'';
-    if(typeof node?.id!=='string'||!idPattern.test(node.id)||!title||title.length>100||
-      typeof description!=='string'||description.length>300||!Array.isArray(node.prerequisites)||
-      node.prerequisites.length>=maxNodes||node.prerequisites.some(id=>typeof id!=='string'||!idPattern.test(id)))
-      fail(400,label+'的 ID、標題、說明或先修節點格式有誤。');
-    if(!allowed.has(node.videoId)||!Number.isFinite(node.start)||node.start<0||node.start>86400)
-      fail(400,label+'須指向本課程可播放的影片，並提供有效的起始秒數。');
-    return {id:node.id,title,description:description.trim(),prerequisites:[...new Set(node.prerequisites)],
-      videoId:node.videoId,start:node.start};
-  });
-  const lookup=new Map(nodes.map(node=>[node.id,node]));
-  if(lookup.size!==nodes.length)fail(400,'學習地圖有重複的節點 ID。');
-  const visiting=new Set(),complete=new Set();
-  function inspect(id){
-    if(complete.has(id))return;
-    if(visiting.has(id))fail(400,'先修節點形成循環，請調整學習順序。');
-    const node=lookup.get(id);
-    if(!node)fail(400,'找不到先修節點 '+id+'。');
-    visiting.add(id);
-    node.prerequisites.forEach(inspect);
-    visiting.delete(id);
-    complete.add(id);
-  }
-  nodes.forEach(node=>inspect(node.id));
-  return {version:schemaVersion,nodes};
+  return {version:2,chapters,nodes};
 }
 
 const lookup=(db,id)=>first(db,'SELECT draft,published,revision,published_at FROM course_learning_maps WHERE course_id=?',id);
 export async function publishedLearningMap(db,course){
   const record=await lookup(db,course);
   if(record?.published)return JSON.parse(record.published);
-  if(!Object.hasOwn(demoMaps,course))return null;
-  return {version:schemaVersion,nodes:demoMaps[course].map(([title,start],i)=>({
-    id:'topic-'+(i+1),title,prerequisites:i?['topic-'+i]:[],videoId:course+'-video',start
-  }))};
+  return demoOutline(course);
 }
-function view(record,videos,env){
+function view(record,videos,env,course){
   return {revision:record?.revision??0,draft:record?.draft?JSON.parse(record.draft):null,
     published:record?.published?JSON.parse(record.published):null,publishedAt:record?.published_at??null,
+    suggested:demoOutline(course)??suggestedOutline(videos),
     videos:videos.map(({id,title})=>({id,title})),aiAvailable:Boolean(env.GEMINI_API_KEY)};
 }
 
@@ -97,15 +107,15 @@ async function generatedMap(env,course,user,videos){
     if(!cue)fail(503,'AI 草稿有無法核對的影片片段。');
     return {...node,videoId:cue.video_id,start:cue.start};
   });
-  try{return parseMap({version:schemaVersion,nodes},videos);}
+  try{return parseMap({version:1,nodes},videos);}
   catch{fail(503,'AI 草稿未通過先修順序或影片來源檢查，請重試。');}
 }
 
 export async function manageLearningMap(env,user,course,body){
   const db=env.DB;
   const mediaRevision=await courseRevision(db,course.id);
-  const [videos,current]=await Promise.all([rows(db,visibleVideosSQL+' ORDER BY v.title,v.id',course.id),lookup(db,course.id)]);
-  if(body===null)return view(current,videos,env);
+  const [videos,current]=await Promise.all([rows(db,visibleVideosSQL+' ORDER BY v.rowid',course.id),lookup(db,course.id)]);
+  if(body===null)return view(current,videos,env,course.id);
   const revision=current?.revision??0;
   if(body.revision!==revision)fail(409,'地圖已被更新，請重新載入後再儲存。');
   const scope=[course.id,user.role,user.id,course.id,mediaRevision];
@@ -117,7 +127,13 @@ export async function manageLearningMap(env,user,course,body){
       WHERE course_id=? AND revision=? AND ${scopeSQL} AND ${revisionSQL}=?`,
     JSON.stringify(map),Date.now(),course.id,revision,...scope).run();
   }else if(body.action==='save'||body.action==='generate'){
-    const map=body.action==='save'?parseMap(body.map,videos):await generatedMap(env,course,user,videos);
+    let map;
+    if(body.action==='save')map=parseMap(body.map,videos);
+    else {
+      const original=current?.draft?JSON.parse(current.draft):null;
+      const generated=await generatedMap(env,course,user,videos);
+      map=original?.version===2?mergeGeneratedOutline(original,generated,videos):generated;
+    }
     changed=await statement(db,`INSERT INTO course_learning_maps(course_id,revision,draft)
       SELECT ?,1,? WHERE ${scopeSQL} AND ${revisionSQL}=?
       AND COALESCE((SELECT revision FROM course_learning_maps WHERE course_id=?),0)=?
@@ -126,5 +142,20 @@ export async function manageLearningMap(env,user,course,body){
     course.id,JSON.stringify(map),...scope,course.id,revision,revision).run();
   }else fail(400,'無法辨識學習地圖操作。');
   if(!changed.meta.changes)fail(409,'課程權限、地圖或教材已更新，請重新載入。');
-  return view(await lookup(db,course.id),videos,env);
+  return view(await lookup(db,course.id),videos,env,course.id);
+}
+
+function mergeGeneratedOutline(original, generated, videos) {
+  const outline=editableOutline(original,videos);
+  const proposals=new Map();
+  for(const node of generated.nodes)if(!proposals.has(node.videoId))proposals.set(node.videoId,node);
+  for(const node of outline.nodes) {
+    const proposal=proposals.get(node.videoId);
+    if(proposal&&!node.description)node.description=proposal.description;
+    proposals.delete(node.videoId);
+  }
+  for(const node of [...proposals.values()].slice(0,MAP_NODE_LIMIT-outline.nodes.length)) {
+    outline.nodes.push({...node,id:crypto.randomUUID(),chapterId:outline.chapters[0].id,prerequisites:[]});
+  }
+  return parseMap(outline,videos);
 }

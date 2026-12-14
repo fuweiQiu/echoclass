@@ -340,17 +340,51 @@
       (d.course?.teacher_name?'<p class="hint">授課教師 · '+e(d.course.teacher_name)+'</p>':'')+
       (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
-      (d.learningMap?'<section class="panel"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
+      ((d.learningMap||d.videos.length)?'<section class="panel classroom-map"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
       (tracked?'<section class="panel" id="courseQuiz" hidden><div class="split"><div><h2>影片小測驗</h2><p class="hint" id="quizState" aria-live="polite"></p></div><button type="button" class="smallbutton" id="quizOpen"></button></div></section>':'')+
       '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p>'+
       (tracked?'<div id="questionSharing"></div>':'')+'<div id="chat" class="chat" aria-live="polite"></div>'+
       '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
-      '<div><section class="panel lessonrail"><div class="split"><h2>課程影片</h2><span class="hint">'+d.videos.length+' 部</span></div><div id="lessonList" class="lessonlist"></div>'+
+      '<div><section class="panel lessonrail"><div class="split"><h2>教室章節</h2><span class="hint">'+d.videos.length+' 部影片</span></div><div id="lessonList" class="lessonlist"></div>'+
       (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
        (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
       '</section><section class="panel shorts"><h2>複習短片</h2><div id="shorts"></div></section></div></div>';
     const area=root.querySelector("#player");
-    let chosen;
+    const chapters=d.chapters||[];
+    const lessonList=root.querySelector("#lessonList");
+    const videos=new Map(d.videos.map(video=>[video.id,video]));
+    const lessons=chapters.flatMap(chapter=>chapter.lessons);
+    const chapterControls=[];
+    const lessonControls=new Map();
+    let chosen,chosenLesson;
+    for(const chapter of chapters){
+      const group=document.createElement("details");
+      group.className="classroom-chapter";
+      group.open=chapterControls.length===0;
+      const label=document.createElement("summary");
+      label.textContent=chapter.title;
+      group.append(label);
+      for(const lesson of chapter.lessons){
+        const video=videos.get(lesson.videoId);
+        if(!video){
+          const placeholder=document.createElement("p");
+          placeholder.className="classroom-unavailable";
+          placeholder.innerHTML='<strong>'+e(lesson.title)+'</strong><small>尚未有影片</small>';
+          group.append(placeholder);
+          continue;
+        }
+        const control=document.createElement("button");
+        control.type="button";
+        control.innerHTML=ic("play")+'<span>'+e(lesson.title)+(tracked?'<small class="lesson-quiz-status"></small>':'')+
+          '</span><span class="lesson-complete" hidden>'+ic("check")+'</span>';
+        control.onclick=()=>choose(video,lesson.start||undefined,false,lesson);
+        lessonControls.set(lesson,control);
+        group.append(control);
+      }
+      if(!chapter.lessons.length)group.insertAdjacentHTML("beforeend",'<p class="classroom-unavailable">尚未有影片</p>');
+      chapterControls.push({group,chapter});
+      lessonList.append(group);
+    }
     const showQuiz=quizModule?.mountQuiz(root,{course:course.id,api,onSource,onQuestion(){
       const question=root.querySelector("#ask textarea");
       question.scrollIntoView({behavior:"smooth",block:"center"});
@@ -359,13 +393,13 @@
     const quizPanel=root.querySelector("#courseQuiz");
     if(quizPanel)root.querySelector("#quizOpen").onclick=()=>{if(chosen)showQuiz(chosen,d.quiz[chosen.id]);};
     function drawList(){
-      const list=root.querySelector("#lessonList");
-      list.innerHTML=d.videos.map((v,i)=>
-        '<button type="button" data-i="'+i+'" class="'+(same(chosen?.id,v.id)?"active":"")+'">'+ic("play")+
-        '<span>'+e(v.title)+(tracked?'<small class="lesson-quiz-status">'+quizModule.quizLabel(d.quiz[v.id])+'</small>':'')+
-        '</span>'+(d.progress.includes(v.id)?ic("check"):"")+'</button>'
-      ).join("")||'<p class="hint">目前沒有課程影片。</p>';
-      list.querySelectorAll("button").forEach(b=>{b.onclick=()=>choose(d.videos[Number(b.dataset.i)]);});
+      for(const [lesson,control] of lessonControls){
+        const active=lesson===chosenLesson;
+        control.classList.toggle("active",active);
+        if(active)control.setAttribute("aria-current","true");else control.removeAttribute("aria-current");
+        control.querySelector(".lesson-complete").hidden=!d.progress.includes(lesson.videoId);
+        if(tracked)control.querySelector(".lesson-quiz-status").textContent=quizModule.quizLabel(d.quiz[lesson.videoId]);
+      }
       const label=root.querySelector("#progressText");
       if(label){
         label.textContent="已完成 "+d.progress.length+" / "+d.videos.length+" 部";
@@ -386,9 +420,13 @@
         entry.textContent=status==='passed'?'查看測驗結果':status==='failed'?'查看或重做測驗':'開啟測驗';
       }
     }
-    function choose(video,start,auto=false){
+    function choose(video,start,auto=false,lesson){
       stopPlayback?.();stopPlayback=null;chosen=video;
-      root.querySelector("#vidtitle").textContent=video?.title||"尚未加入影片";
+      chosenLesson=lesson||(chosenLesson?.videoId===video?.id?chosenLesson:lessons.find(item=>item.videoId===video?.id));
+      const activeChapter=chapterControls.find(item=>item.chapter.lessons.includes(chosenLesson));
+      if(activeChapter)activeChapter.group.open=true;
+      else if(!video&&chapterControls.length)chapterControls[0].group.open=true;
+      root.querySelector("#vidtitle").textContent=video?.title||"尚未有影片";
       if(!video){area.replaceChildren();drawList();return;}
       const resume=start===undefined&&tracked&&!d.progress.includes(video.id)?d.watch[video.id]?.position||0:0;
       const seek=start??resume;
@@ -424,12 +462,14 @@
       drawList();
     }
     const initial=destination&&same(destination.course,course.id)?destination:null;
-    choose(d.videos.find(v=>initial&&same(v.id,initial.video))||d.videos[0],initial?.time);
+    const firstLesson=lessons.find(lesson=>videos.has(lesson.videoId));
+    choose(videos.get(initial?.video)||videos.get(firstLesson?.videoId)||d.videos[0],
+      videos.has(initial?.video)?initial?.time:firstLesson?.start||undefined);
     if(initial)destination=null;
     function onSource(source){
-      const video=d.videos.find(v=>same(v.id,source.video_id));
+      const video=videos.get(source.video_id);
       if(!video)return false;
-      choose(video,Math.max(0,Number(source.start)||0),true);
+      choose(video,Math.max(0,Number(source.start)||0),true,source.lesson);
       area.scrollIntoView({behavior:"smooth",block:"center"});
       return true;
     }
@@ -438,8 +478,11 @@
       if(!onSource(source))tell(root.querySelector("#askStatus"),"這段引用的來源影片已下架。",true);
     }});
     const map=root.querySelector("#learningMap");
-    if(map)void import("/learning-map-ui.js").then(({renderLearningMap})=>{
-      if(map.isConnected)renderLearningMap(map,d.learningMap,d.videos,item=>onSource({video_id:item.videoId,start:item.start}));
+    if(map)void import("/classroom-graph.js").then(({renderLearningMap})=>{
+      if(map.isConnected)renderLearningMap(map,d.learningMap,d.videos,item=>onSource({
+        video_id:item.videoId,start:item.start,
+        lesson:lessons.find(lesson=>lesson.id===item.id&&lesson.videoId===item.videoId),
+      }));
     }).catch(()=>{if(map.isConnected)map.textContent="暫時無法載入學習地圖。";});
     if(shareControl)feedbackModule.mountStudentQuestionSharing(root.querySelector("#questionSharing"),{
       api,course:course.id,shareControl,reason:d.questionSharing?.available?"":d.questionSharing?.reason

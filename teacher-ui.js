@@ -300,14 +300,14 @@ window.renderManage=async function renderManage(container,user,selection={}){
     teachers=assignable;
     if(!courses.some(c=>c.id===courseId))courseId=courses[0]?.id||'';
     renderCourseBanner(courses);
-    const views=[...(courseId?['教材','修課名單',...(user.role==='teacher'?['提問回饋']:[]),'學習地圖','教學短片','課程設定']:[]),
+    const views=[...(courseId?['教材','修課名單',...(user.role==='teacher'?['提問回饋']:[]),'章節與地圖','教學短片','課程設定']:[]),
       ...(user.role==='admin'?['全站管理']:[])];
     tabs.replaceChildren(...views.map(v=>btn(v,()=>{mode=v;return refresh();},v!==mode)));
     body.replaceChildren();
     if(mode==='全站管理'){body.append(...administration());return;}
     if(!courseId||mode==='新增'){body.append(courseEditor());return;}
     if(mode==='教學短片'){await review();return;}
-    if(mode==='提問回饋'||mode==='學習地圖'){
+    if(mode==='提問回饋'||mode==='章節與地圖'){
       const slot=h('section',undefined,'ce-card ce-rows');
       body.append(slot);
       if(mode==='提問回饋'){

@@ -28,6 +28,8 @@ for(const [name,type] of Object.entries({'index.html':'text/html; charset=utf-8'
  assets['/'+name]={data,type,binary};
 }
 const add=(url,type,data)=>assets[url]={type,data};
+add('/classroom-outline.js','text/javascript; charset=utf-8',fs.readFileSync('classroom-outline.js','utf8'));
+add('/classroom-graph.js','text/javascript; charset=utf-8',fs.readFileSync('classroom-graph.js','utf8'));
 add('/manifest.webmanifest','application/manifest+json',JSON.stringify({id:'/',name:'回課 EchoClass',short_name:'回課',lang:'zh-Hant',start_url:'/',display:'standalone',theme_color:'#263c37',background_color:'#f7f9f6',icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}));
 add('/install.js','text/javascript',"if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});");
 add('/sw.js','text/javascript',"self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));");

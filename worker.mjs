@@ -18,6 +18,7 @@ import {healthAPI} from './service-health.mjs';
 import {quizAPI,videoQuizStates} from './quizzes.mjs';
 import {questionSharingAvailability,studentQuestionShares} from './question-feedback.mjs';
 import {publishedLearningMap} from './learning-map.mjs';
+import {classroomChapters} from './classroom-outline.js';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -84,11 +85,13 @@ async function application(req,env,ctx){
   return json(await studentQuestionShares(env,user,course,body,url.searchParams));
  if(p==='/api/course'&&req.method==='GET'){
   const videos=await all(db,visibleVideosSQL+' ORDER BY v.rowid',course);
+  const learningMap=await publishedLearningMap(db,course);
   const clips=user?.role==='student'?(await shortWall(req,env,user,'/api/shorts',course)).items:[];
   return json({course:await first(db,`SELECT c.id,c.title,c.description,c.public_demo,u.name teacher_name
     FROM courses c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.id=?`,course),videos,
     shorts:clips.map(clip=>({...clip,url:youtubeURL(clip.youtube_id)})),
-    ...await watchState(db,user,course),quiz:await videoQuizStates(db,user,course),learningMap:await publishedLearningMap(db,course),
+    ...await watchState(db,user,course),quiz:await videoQuizStates(db,user,course),learningMap,
+    chapters:classroomChapters(learningMap,videos),
     questionSharing:await questionSharingAvailability(db,course,user)});
  }
  if(p==='/api/progress'&&req.method==='POST')return json(await reportViewing(db,user?.role==='student'?user:null,course,body));
