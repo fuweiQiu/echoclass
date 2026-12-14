@@ -155,15 +155,18 @@ export function mountChat(root,{course,signedIn,api,onSource,shareControl}){
   const rows=messages.map(message=>{
    const article=make('article');article.className='exchange';
    article.append(make('h3',message.question));
+   const completed=message.state==='completed',insufficient=completed&&message.status==='no_match';
    const text=make('p',message.state==='pending'?'正在查找課程片段…':message.state==='failed'?(message.error||'回答未完成。'):(message.answer||''));
    if(message.state==='failed')text.className='error';
-   if(message.state==='completed'){
-    const tag=make('p',message.status==='no_match'?'教材證據不足':message.cached?
+   if(completed){
+    const tag=make('p',insufficient?'教材證據不足':message.cached?
       (message.match==='similar'?'引用相似常見問題的答案':'引用已核對的常見問題答案'):
       message.mode==='gemini'?'AI 依教材整理':'找到教材依據');
-    tag.className=message.status==='no_match'?'evidence-status no-match':'evidence-status';
+    tag.className=insufficient?'evidence-status no-match':'evidence-status';
     article.append(tag);
    }
+   const sharing=completed?shareControl?.(message,{inline:insufficient}):null;
+   if(insufficient&&sharing)text.append(' ',sharing);
    article.append(text);
    if(message.state==='failed'&&!['COURSE_ACCESS_DENIED','QUESTION_INVALID','QUESTION_TOO_LONG','QA_DAILY_LIMIT_EXCEEDED'].includes(message.code)){
     const retry=make('button','重新嘗試');retry.className='smallbutton';retry.type='button';
@@ -180,7 +183,7 @@ export function mountChat(root,{course,signedIn,api,onSource,shareControl}){
     refs.append(more);
    }
    article.append(refs);
-   if(shareControl&&message.state==='completed')article.append(shareControl(message));
+   if(!insufficient&&sharing)article.append(sharing);
    return article;
   });
   list.replaceChildren(...rows);

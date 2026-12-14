@@ -10,8 +10,8 @@ const button=(label,action,className='smallbutton')=>{
   control.onclick=action;
   return control;
 };
-const statusNode=()=>{
-  const status=node('p',undefined,'hint');
+const statusNode=(tag='p')=>{
+  const status=node(tag,undefined,'hint');
   status.setAttribute('role','status');
   status.hidden=true;
   return status;
@@ -25,11 +25,14 @@ const date=iso=>iso?.slice(0,10)??'';
 
 export function createQuestionShareControls(classroom,{api,course,available}){
   const states=new Map(),inFlight=new Set(),path='/api/question-sharing';
-  return item=>{
-    const row=node('div',undefined,'question-share-actions');
+  return (item,{inline=false}={})=>{
+    const shared=()=>states.get(item.id)??Boolean(item.shared);
+    if(inline&&!available&&!shared())return null;
+    const row=inline?node('span',undefined,'question-share-inline'):node('div',undefined,'question-share-actions');
     row.dataset.shareFor=item.id;
     const label=node('span',undefined,'hint');
-    const status=statusNode();
+    if(inline)label.setAttribute('aria-live','polite');
+    const status=statusNode(inline?'span':'p');
     const toggle=button('分享給老師',async()=>{
       if(inFlight.has(item.id))return;
       inFlight.add(item.id);
@@ -37,21 +40,24 @@ export function createQuestionShareControls(classroom,{api,course,available}){
       try{
         const result=await api(path,{course_id:course,id:item.id,shared:!shared()});
         states.set(item.id,result.shared);
-        message(status,result.shared?'已分享給授課教師。':'已收回這則提問。');
+        message(status,inline?'':result.shared?'已分享給授課教師。':'已收回這則提問。');
       }catch(error){message(status,error.message,true);}
       finally{
         inFlight.delete(item.id);
         refreshAll();
       }
     });
-    const shared=()=>states.get(item.id)??Boolean(item.shared);
     const refreshAll=()=>classroom.querySelectorAll('[data-share-for="'+CSS.escape(item.id)+'"]').forEach(control=>
       control.dispatchEvent(new Event('share-state')));
     function refresh(){
       const active=shared();
-      label.textContent=active?'已分享':'私人';
+      const caption=inline
+        ?active?'已分享給授課教師。':'要把這則問題分享給老師嗎？老師可以用它規劃下次上課或補充教材。'
+        :active?'已分享':'私人';
+      if(label.textContent!==caption)label.textContent=caption;
       toggle.textContent=active?'收回分享':'分享給老師';
       toggle.disabled=inFlight.has(item.id)||(!active&&!available);
+      row.hidden=inline&&!active&&!available;
     }
     row.addEventListener('share-state',refresh);
     row.append(label,toggle,status);

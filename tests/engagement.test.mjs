@@ -902,6 +902,30 @@ test('an assigned public demo stays public and accepts consent for its formal in
   assert.equal(feedback.data.items[0].question,'中位數是什麼？');
 });
 
+test('students can share completed questions with insufficient evidence and recall them',async t=>{
+  const {request,signIn}=await classroom(t);
+  const student=await signIn('student'),teacher=await signIn('teacher');
+  for(const [course_id,question] of [['course-1','老師有推薦的參考書嗎？'],['course-2','如何更換自行車輪胎？']]){
+    const ask=await request('/api/ask',{user:student,body:{course_id,question}});
+    const {id,conversation_id}=ask.data;
+    assert.equal(ask.status,200);
+    assert.equal(ask.data.state,'completed');
+    assert.equal(ask.data.status,'no_match');
+    assert.deepEqual(ask.data.sources,[]);
+    const teacherPage=()=>request('/api/manage/question-feedback?course='+course_id,{user:teacher});
+    assert.deepEqual((await teacherPage()).data.items,[]);
+    const share=shared=>request('/api/question-sharing',{user:student,body:{course_id,id,shared}});
+    assert.equal((await share(true)).data.shared,true);
+    const {messages}= (await request('/api/conversation?course_id='+course_id+'&id='+conversation_id,{user:student})).data;
+    assert.ok(messages.find(item=>item.id===id&&item.status==='no_match'&&item.shared));
+    const [entry]=(await teacherPage()).data.items;
+    assert.equal(entry.question,question);
+    assert.equal(entry.source,null);
+    assert.equal((await share(false)).data.shared,false);
+    assert.deepEqual((await teacherPage()).data.items,[]);
+  }
+});
+
 test('formal initial credentials require an activation code and are replaced in one login',async t=>{
   const {db,request}=await classroom(t);
   const email='activation-admin@example.test',id='activation-admin',code='owned-secret-for-account-activation';

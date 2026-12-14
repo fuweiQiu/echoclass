@@ -924,6 +924,8 @@ a.tile:hover {
 .question-share-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.4rem;}
 .question-share-actions p{margin:0;}
 .question-share-actions button:disabled{opacity:.62;cursor:default;}
+.question-share-inline button{margin-inline-start:.35rem;vertical-align:baseline;}
+.question-share-inline [role="status"]{margin-inline-start:.35rem;}
 .question-share-row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.6rem 0;border-top:1px solid var(--line);}
 .question-share-row div{flex:1 1 14rem;min-width:0;}
 .question-share-row p,.shared-question p{margin:0;}
