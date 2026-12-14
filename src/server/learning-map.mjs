@@ -1,7 +1,7 @@
 import {generateMeteredJSON} from './ai.mjs';
 import {coursePassages} from './semantic-index.mjs';
 import {courseRevision,visibleVideosSQL} from './video-library.mjs';
-import {editableOutline, MAP_NODE_LIMIT, suggestedOutline, validateLearningMap as parseMap} from './classroom-outline.js';
+import {editableOutline, MAP_NODE_LIMIT, suggestedOutline, validateLearningMap as parseMap} from '../shared/classroom-outline.js';
 
 const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const first=(db,sql,...args)=>statement(db,sql,...args).first();

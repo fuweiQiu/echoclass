@@ -1,8 +1,8 @@
 """Create timed SRT subtitles for EchoClass using a local CPU.
 
-    python -m pip install -r requirements-transcription.txt
-    python transcribe.py lesson.mp4
-    python transcribe.py lesson.webm --output lesson.srt --language zh
+    python -m pip install -r scripts/requirements-transcription.txt
+    python scripts/transcribe.py lesson.mp4
+    python scripts/transcribe.py lesson.webm --output lesson.srt --language zh
 
 The first run downloads model weights. Media remains on this computer.
 """
@@ -40,7 +40,7 @@ def main():
     try:
         from faster_whisper import WhisperModel
     except ImportError:
-        parser.exit(2, "請先安裝套件：python -m pip install -r requirements-transcription.txt\n")
+        parser.exit(2, "請先安裝套件：python -m pip install -r scripts/requirements-transcription.txt\n")
     model = WhisperModel(args.model, device="cpu", compute_type="int8")
     segments, _ = model.transcribe(
         str(args.media), language=None if args.language == "auto" else args.language,

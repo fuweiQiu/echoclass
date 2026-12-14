@@ -2,7 +2,7 @@ import {createServer} from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import fs from 'node:fs';
 import {Readable} from 'node:stream';
-import worker from './dist/server/index.js';
+import worker from '../dist/server/index.js';
 fs.mkdirSync('.local/media',{recursive:true});
 const sql=new DatabaseSync(process.env.ECHO_DATABASE||'.local/classroom.sqlite');
 sql.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS migrations(id TEXT PRIMARY KEY)');

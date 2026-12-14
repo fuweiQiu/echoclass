@@ -2,7 +2,7 @@ from pathlib import Path
 import json, subprocess, wave, tempfile
 from PIL import Image,ImageDraw,ImageFont
 import imageio_ffmpeg
-ROOT=Path(__file__).resolve().parent
+ROOT=Path(__file__).resolve().parents[1]/'demo'
 lessons=json.loads((ROOT/'lesson.json').read_text(encoding='utf8'))
 ff=imageio_ffmpeg.get_ffmpeg_exe()
 segments=[]

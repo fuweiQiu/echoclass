@@ -29,19 +29,19 @@ jobs:
         with:
           persist-credentials: false
       - id: queue
-        run: python3 video_runner.py "${ECHO_ORIGIN}" --hosted --check
+        run: python3 scripts/video_runner.py "${ECHO_ORIGIN}" --hosted --check
       - if: steps.queue.outputs.needs_model == 'true' || inputs.verify_model
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - if: steps.queue.outputs.needs_model == 'true' || inputs.verify_model
-        run: python3 -m pip install -r requirements-transcription.txt
+        run: python3 -m pip install -r scripts/requirements-transcription.txt
       - if: steps.queue.outputs.pending == 'true' || inputs.verify_model
         env:
           VERIFY_MODEL: ${{ inputs.verify_model }}
         run: |
           args=(--hosted)
           if [[ "$VERIFY_MODEL" == true ]]; then args+=(--verify-model); fi
-          python3 video_runner.py "${ECHO_ORIGIN}" "${args[@]}"
+          python3 scripts/video_runner.py "${ECHO_ORIGIN}" "${args[@]}"
       - if: failure() && steps.queue.outcome == 'success'
-        run: python3 video_runner.py "${ECHO_ORIGIN}" --hosted --report setup_failed
+        run: python3 scripts/video_runner.py "${ECHO_ORIGIN}" --hosted --report setup_failed

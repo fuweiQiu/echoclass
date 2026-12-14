@@ -12,6 +12,13 @@
 
 需要瀏覽不同角色的示範頁面時，可查看下方的展示帳號。[FEATURES.md](FEATURES.md) 記錄各項功能與展示流程。
 
+## 專案結構
+
+- [src/](src) 放網站前端、伺服器程式與共用模組。
+- [demo/](demo) 放公開示範影片、逐字稿和展示 QR Code。
+- [scripts/](scripts) 放建置、本機啟動及影片轉錄工具。
+- [drizzle/](drizzle) 放資料庫遷移，[tests/](tests) 放整合測試。
+
 ## 啟動
 
 使用 Node.js 24。
@@ -27,7 +34,7 @@ npm start
 ## 語音與問答
 
 - 預設依字幕檢索並引用片段，不需外部 AI 金鑰。找不到足夠資料時會提示改問。
-- 教師可在支援的瀏覽器下載 Whisper 模型，在裝置上轉錄短片。也可執行 `python -m pip install -r requirements-transcription.txt` 後用 `python transcribe.py --help` 查看本機轉錄方式。
+- 教師可在支援的瀏覽器下載 Whisper 模型，在裝置上轉錄短片。也可執行 `python -m pip install -r scripts/requirements-transcription.txt` 後用 `python scripts/transcribe.py --help` 查看本機轉錄方式。
 - 設定伺服器環境變數 `GEMINI_API_KEY` 後，登入者可使用生成式回答，教師也可對已上傳的小型檔案使用伺服器轉錄。用量與費用由金鑰供應商及帳戶方案決定。
 - LINE 需要 `LINE_CHANNEL_SECRET` 與 `LINE_CHANNEL_ACCESS_TOKEN`。可加上 `LINE_BOT_ID`（官方帳號的 `@...`）及 `LINE_BOT_URL`（官方加好友頁）。省略 ID 時會使用 LINE 的機器人資訊端點取得。部署後，在 LINE Developers 將 Messaging API Webhook 設為本站的 `/api/line-webhook`，驗證並開啟 Webhook。由正式學生登入取得綁定碼或由正式課程掃描 QR Code。
 
@@ -52,8 +59,8 @@ npm start
 本機開發可在支援 WebCodecs 的 Chrome 或 Edge 啟用瀏覽器轉錄，或使用下方獨立執行器及 SRT／VTT 匯入。播放建議使用 H.264/AAC 的 MP4，其他容器的播放與解碼視瀏覽器支援而定。
 
 ```sh
-python -m pip install -r requirements-transcription.txt
-python video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email teacher@example.com
+python -m pip install -r scripts/requirements-transcription.txt
+python scripts/video_runner.py https://echoclass-study-1217.qiu1013.chatgpt.site --email teacher@example.com
 ```
 
 背景執行器需要保持運作，預設會索取教師登入密碼並只取能管理的課程。可取消教師頁面的「使用此瀏覽器自動處理」選項，讓執行器接手。也可加上 `--once` 只處理目前排隊中的影片。

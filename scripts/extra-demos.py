@@ -12,7 +12,7 @@ import wave
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1] / 'demo'
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 VOICE = '''
 Add-Type -AssemblyName System.Speech

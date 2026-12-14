@@ -4,7 +4,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import worker from '../dist/server/index.js';
-import {credential} from '../accounts.mjs';
+import {credential} from '../src/server/accounts.mjs';
 
 const origin='https://classroom.example.test';
 const password='Integration-1234';

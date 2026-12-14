@@ -159,7 +159,7 @@ def hosted_run(args):
         return model
 
     if args.verify_model:
-        sample = Path(__file__).with_name("demo-statistics.mp4")
+        sample = Path(__file__).resolve().parents[1] / "demo" / "demo-statistics.mp4"
         segments = transcribe_media(get_model(), sample, "zh", lambda value: None)
         print(f"Public sample transcribed ({len(segments)} cues).",flush=True)
     deadline = time.monotonic() + 32 * 60

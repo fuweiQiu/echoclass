@@ -18,7 +18,7 @@ import {healthAPI} from './service-health.mjs';
 import {quizAPI,videoQuizStates} from './quizzes.mjs';
 import {questionSharingAvailability,studentQuestionShares} from './question-feedback.mjs';
 import {publishedLearningMap} from './learning-map.mjs';
-import {classroomChapters} from './classroom-outline.js';
+import {classroomChapters} from '../shared/classroom-outline.js';
 const all=async (db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
