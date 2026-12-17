@@ -77,10 +77,10 @@ async function classroom(t,beforeVideoQuizMigration,app=worker){
     resumeMultipartUpload:upload
   };
   const env={DB,FILES,LINE_CHANNEL_SECRET:secret,LINE_CHANNEL_ACCESS_TOKEN:'test-token',LINE_BOT_ID:'@mock'};
-  async function request(path,{user,body,raw,method=body===undefined&&raw===undefined?'GET':'POST',headers}={}){
+  async function request(path,{user,body,raw,method=body===undefined&&raw===undefined?'GET':'POST',headers,ctx}={}){
     const session=user?(await user)?.cookie:'';
     const response=await app.fetch(new Request(origin+path,{method,
-      headers:{...(session?{cookie:session}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:raw!==undefined?{body:raw}:{})}),env);
+      headers:{...(session?{cookie:session}:{}),...headers},...(body!==undefined?{body:JSON.stringify(body)}:raw!==undefined?{body:raw}:{})}),env,ctx);
     const contentType=response.headers.get('content-type')??'';
     return {status:response.status,data:contentType.includes('application/json')?await response.json():new Uint8Array(await response.arrayBuffer()),
       headers:response.headers,cookie:response.headers.get('set-cookie')?.split(';')[0]};
@@ -97,10 +97,14 @@ async function classroom(t,beforeVideoQuizMigration,app=worker){
 test('LINE verifies signatures, guards a four-course picker, preserves scope and shares the web quota',async t=>{
   const {db,env,request,signIn}=await classroom(t);
   const student=await signIn('student'), second=await signIn('second');
-  const calls=[];
+  const calls=[],waiting=[];
   const liveFetch=globalThis.fetch;
   let failReply=false;
   globalThis.fetch=async (url,options)=>{
+    if(url==='https://api.line.me/v2/bot/message/push'){
+      waiting.push({payload:JSON.parse(options.body),key:options.headers['X-Line-Retry-Key']});
+      return new Response(null,{status:200});
+    }
     assert.equal(url,'https://api.line.me/v2/bot/message/reply');
     const messages=JSON.parse(options.body).messages;
     calls.push(messages);
@@ -147,6 +151,9 @@ test('LINE verifies signatures, guards a four-course picker, preserves scope and
   assert.match(answer,/中位數/);
   assert.match(answer,/video=vid-2&t=23/);
   assert.equal((await send(question)).message,undefined);
+  assert.equal(waiting.length,1);
+  assert.deepEqual(waiting[0].payload,{to:'line-user',messages:[{type:'text',text:'正在生成回應，請稍候。'}]});
+  assert.match(waiting[0].key,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(db.prepare("SELECT count(*) n FROM questions WHERE id LIKE 'line-%'").get().n,1);
   env.DAILY_QUESTION_LIMIT='1';
   assert.equal((await request('/api/ask',{user:student,body:{course_id:'course-2',question:'中位數是什麼？'}})).status,429);
@@ -159,6 +166,61 @@ test('LINE verifies signatures, guards a four-course picker, preserves scope and
   assert.equal((await request('/api/line-bind',{user:student})).data.linked,false);
   assert.equal((await request('/api/line-bind',{user:second,method:'DELETE'})).status,200);
   assert.equal((await request('/api/line-bind',{user:second})).data.linked,false);
+});
+
+test('LINE acknowledges a question before generation and sends an explicit failure after the waiting notice',{timeout:2500},async t=>{
+  const {db,env,request,signIn}=await classroom(t);
+  const student=await signIn('student');
+  const {code}=(await request('/api/line-bind',{user:student,body:{course_id:'course-2'}})).data;
+  const calls=[],liveFetch=globalThis.fetch;
+  const generation=Promise.withResolvers(),started=Promise.withResolvers();
+  let waitingLimited=false;
+  globalThis.fetch=async(url,options)=>{
+    if(url.startsWith('https://generativelanguage.googleapis.com/')){
+      started.resolve();
+      await generation.promise;
+      return new Response(null,{status:503});
+    }
+    const path=new URL(url).pathname;
+    calls.push({path,body:JSON.parse(options.body)});
+    return new Response(null,{status:waitingLimited&&path.endsWith('/push')?429:200});
+  };
+  t.after(()=>{generation.resolve();globalThis.fetch=liveFetch;});
+  const send=(text,id,ctx)=>{
+    const body={events:[{webhookEventId:id,type:'message',source:{type:'user',userId:'line-user'},
+      replyToken:'token-'+id,message:{id,type:'text',text}}]};
+    const signature=createHmac('sha256',secret).update(JSON.stringify(body)).digest('base64');
+    return request('/api/line-webhook',{body,headers:{'x-line-signature':signature},ctx});
+  };
+  assert.equal((await send(code,'bind')).data.ok,true);
+  assert.match(calls.shift().body.messages[0].text,/綁定成功/);
+  env.GEMINI_API_KEY='mock-gemini';
+  let background;
+  const ctx={waitUntil(task){background=task;}};
+  const question='中位數要怎麼算？';
+  assert.equal((await send(question,'failure',ctx)).status,200);
+  assert.ok(background);
+  await started.promise;
+  assert.deepEqual(calls.map(call=>call.path),['/v2/bot/message/push']);
+  assert.equal(calls[0].body.messages[0].text,'正在生成回應，請稍候。');
+  generation.resolve();
+  await background;
+  assert.equal(calls[1].path,'/v2/bot/message/reply');
+  assert.match(calls[1].body.messages[0].text,/回答失敗/);
+  assert.equal(db.prepare("SELECT count(*) n FROM questions WHERE id='line-failure'").get().n,0);
+  assert.equal((await send(question,'failure',ctx)).status,200);
+  await background;
+  assert.equal(calls.length,2);
+
+  waitingLimited=true;
+  delete env.GEMINI_API_KEY;
+  assert.equal((await send(question,'loading',ctx)).status,200);
+  await background;
+  assert.deepEqual(calls.slice(2).map(call=>call.path),[
+    '/v2/bot/message/push','/v2/bot/chat/loading/start','/v2/bot/message/reply'
+  ]);
+  assert.equal(calls[3].body.chatId,'line-user');
+  assert.match(calls[4].body.messages[0].text,/video=vid-2&t=23/);
 });
 
 test('notices target the right users and save read state per account',async t=>{

@@ -7,12 +7,13 @@ const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const parse=(raw,fallback)=>{try{return JSON.parse(raw)||fallback;}catch{return fallback;}};
 const engine=env=>env.GEMINI_API_KEY?`grounded-v1:${generationModel(env)}:${embeddingModel(env)}:`:'evidence-v2:local:';
 
-async function embed(env,text){
+async function embed(env,text,signal){
  if(!env.GEMINI_API_KEY)return null;
  try{
   const model=embeddingModel(env);
+  const timeout=AbortSignal.timeout(4500);
   const response=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':embedContent',{
-   method:'POST',signal:AbortSignal.timeout(4500),
+   method:'POST',signal:signal?AbortSignal.any([timeout,signal]):timeout,
    headers:{'content-type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
    body:JSON.stringify({model:'models/'+model,content:{parts:[{text}]},taskType:'SEMANTIC_SIMILARITY',outputDimensionality:128})
   });
@@ -43,7 +44,8 @@ async function hit(db,course,row,type,revision){
   course,row.query,Date.now(),course,revision);
  return updated.meta.changes?{...answer,cached:true,match:type}:null;
 }
-export async function answerWithFAQ(env,course,question,history,revision,{beforeNew,resolve}){
+export async function answerWithFAQ(env,course,question,history,revision,{beforeNew,resolve,signal}){
+ signal?.throwIfAborted();
  const db=env.DB;
  const key=engine(env)+faqKey(question);
  if(!history.length){
@@ -66,7 +68,7 @@ export async function answerWithFAQ(env,course,question,history,revision,{before
    const cached=await hit(db,course,entry.row,'similar',revision);
    if(cached)return cached;
   }else if(entry.row.embedding){
-   vector??=await embed(env,question);
+   vector??=await embed(env,question,signal);
    if(entry.score>=.70&&cosine(vector,parse(entry.row.embedding,null))>=.96){
     const cached=await hit(db,course,entry.row,'similar',revision);
     if(cached)return cached;
@@ -76,9 +78,10 @@ export async function answerWithFAQ(env,course,question,history,revision,{before
    if(cached)return cached;
   }
  }
+ signal?.throwIfAborted();
  const result=await resolve(env,course,question,history);
  if(result.status==='answered'&&result.sources.length&&!result.indexPending){
-  if(env.GEMINI_API_KEY&&!vector)vector=await embed(env,question);
+  if(env.GEMINI_API_KEY&&!vector)vector=await embed(env,question,signal);
   const {usageTokens,...stored}=result;
   await run(db,`INSERT INTO faq_cache(course_id,query,response,expires,signature,embedding) SELECT ?,?,?,?,?,?
     WHERE EXISTS(SELECT 1 FROM courses WHERE id=?) AND COALESCE((SELECT revision FROM course_content_version WHERE course_id=?),0)=?

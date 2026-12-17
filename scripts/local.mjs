@@ -59,7 +59,8 @@ const port=Number(process.env.PORT||4177);
 createServer(async(req,res)=>{
  try{const url=new URL(req.url,'http://'+(req.headers.host||'localhost'));
  const request=new Request(url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Readable.toWeb(req),duplex:'half'}:{})});
- const r=await worker.fetch(request,{...process.env,DB,FILES});res.writeHead(r.status,Object.fromEntries(r.headers));if(r.body)Readable.fromWeb(r.body).pipe(res);else res.end();
+ const r=await worker.fetch(request,{...process.env,DB,FILES},{waitUntil(task){void task.catch(()=>console.error('Background task failed'));}});
+ res.writeHead(r.status,Object.fromEntries(r.headers));if(r.body)Readable.fromWeb(r.body).pipe(res);else res.end();
  }catch(e){console.error(e.message);if(!res.headersSent)res.writeHead(500);res.end()}
 }).listen(port,process.env.HOST||'127.0.0.1',()=>console.log('EchoClass http://localhost:'+port));
 

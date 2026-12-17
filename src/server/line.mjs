@@ -71,7 +71,37 @@ const textMessage=text=>({type:'text',text});
 const postback=(label,data)=>({type:'postback',label,data,displayText:label});
 const selectPrompt='請輸入「切換課程」選擇要提問的課程。';
 const staleSelection='這組課程按鈕已失效，請輸入「切換課程」取得最新清單。';
+const answerFailed='回答失敗，請稍後重新傳送這則問題。';
+const answerTimedOut='回答失敗，這次生成逾時。請重新傳送這則問題。';
 const slice=(value,length)=>Array.from(String(value)).slice(0,length).join('');
+
+async function sendToLine(env,path,body,timeout,retryKey){
+  const headers={authorization:'Bearer '+env.LINE_CHANNEL_ACCESS_TOKEN,'content-type':'application/json'};
+  if(retryKey)headers['X-Line-Retry-Key']=retryKey;
+  try{
+    const response=await fetch('https://api.line.me/v2/bot/'+path,{
+      method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)
+    });
+    if(!response.ok&&!(retryKey&&response.status===409))
+      console.warn('LINE delivery rejected',path,response.status);
+    return response.status;
+  }catch{
+    console.warn('LINE delivery interrupted',path);
+    return 0;
+  }
+}
+
+async function pushNotice(env,event,kind,text){
+  const id=event.webhookEventId||event.message?.id;
+  const hash=await crypto.subtle.digest('SHA-256',encoder.encode(kind+':'+id));
+  const bytes=new Uint8Array(hash).slice(0,16);
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+  const retryKey=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  const status=await sendToLine(env,'message/push',{to:event.source.userId,messages:[textMessage(text)]},1800,retryKey);
+  return status===200||status===409;
+}
 
 async function showCourses(db,linked,nonce,offset=0){
   const courses=await rows(db,ownedCourse+' ORDER BY c.title,c.id LIMIT ? OFFSET ?',linked.user_id,pageSize+1,offset);
@@ -133,7 +163,7 @@ function answerReply(result,origin,course){
   return text.slice(0,4700);
 }
 
-async function ask(env,event,input,linked,origin){
+async function ask(env,event,input,linked,origin,signal){
   const db=env.DB,course=await first(db,ownedCourse+' AND c.id=?',linked.user_id,linked.course_id);
   if(!course||!linked.context_id){
     if(linked.course_id&&!course)await run(db,'UPDATE line_links SET course_id=NULL WHERE line_id=? AND user_id=? AND course_id=?',
@@ -144,6 +174,7 @@ async function ask(env,event,input,linked,origin){
     return '目前課程沒有可播放的影片。'+selectPrompt;
   const validation=questionError(input);
   if(validation)return validation.message;
+  if(signal.aborted)return answerTimedOut;
   const questionId='line-'+String(event.webhookEventId||event.message.id);
   const revision=await courseRevision(db,course.id);
   const scope={userId:linked.user_id,course:course.id,context:linked.context_id,revision};
@@ -157,12 +188,19 @@ async function ask(env,event,input,linked,origin){
   const daily=await reserveDaily(env,questionId,linked.user_id);
   if(daily)return daily.message;
   try{
+    signal.throwIfAborted();
+    const showedWaiting=await pushNotice(env,event,'waiting','正在生成回應，請稍候。');
+    if(!showedWaiting&&!signal.aborted)
+      await sendToLine(env,'chat/loading/start',{chatId:event.source.userId,loadingSeconds:20},1200);
+    signal.throwIfAborted();
     const recent=await rows(db,'SELECT question,answer FROM questions WHERE line_context=? AND user_id=? AND course_id=? AND id<>? ORDER BY rowid DESC LIMIT 4',
       linked.context_id,linked.user_id,course.id,questionId);
     const result=await answerWithFAQ(env,course.id,input,recent.reverse(),revision,{
       beforeNew:async()=>{const quota=await reserveMonthly(env,questionId,linked.user_id);if(quota)throw Object.assign(Error(quota.message),quota);},
-      resolve:(...args)=>answer(...args,{id:questionId,user:linked.user_id})
+      resolve:(...args)=>answer(...args,{id:questionId,user:linked.user_id},signal),
+      signal
     });
+    signal.throwIfAborted();
     const saved=await run(db,`INSERT OR IGNORE INTO questions(id,user_id,course_id,question,answer,sources,answer_meta,line_context)
       SELECT ?,?,?,?,?,?,?,? WHERE COALESCE((SELECT revision FROM course_content_version WHERE course_id=?),0)=?
       AND EXISTS(${ownedCourse} AND c.id=?)
@@ -175,11 +213,17 @@ async function ask(env,event,input,linked,origin){
     return '課程或教材狀態已變更，請確認修課資格後重新提問。';
   }catch(error){
     await releaseQuestion(env,questionId,linked.user_id);
-    return error.status?error.message:'暫時無法回答，請稍後重新傳送同一個問題。';
+    if(signal.aborted){
+      console.warn('LINE answer timed out');
+      return answerTimedOut;
+    }
+    if(!error.status||error.status>=500)console.warn('LINE answer failed',error.status??500);
+    return error.status&&error.status<500?error.message:
+      error.status?'回答失敗。'+error.message:answerFailed;
   }
 }
 
-async function eventReply(env,event,origin){
+async function eventReply(env,event,origin,signal){
   const db=env.DB,id=event.source.userId;
   const input=event.type==='message'?event.message.text.trim():'';
   if(/^(?:[a-f0-9]{16}|[a-f0-9]{32})$/i.test(input))return redeem(db,id,input.toUpperCase());
@@ -209,7 +253,7 @@ async function eventReply(env,event,origin){
     await run(db,'UPDATE line_links SET selection_id=NULL,selection_expires=NULL WHERE line_id=? AND selection_id=?',id,linked.selection_id);
     return staleSelection;
   }
-  return ask(env,event,input,linked,origin);
+  return ask(env,event,input,linked,origin,signal);
 }
 
 function readReceipt(value){
@@ -220,7 +264,7 @@ function readReceipt(value){
   return {messages:[textMessage(value)]};
 }
 
-async function deliverEvent(env,event,eid,origin){
+async function deliverEvent(env,event,eid,origin,signal){
   const db=env.DB,claim=crypto.randomUUID(),now=Date.now();
   const pending='~pending~';
   const receipt=await db.prepare(`INSERT INTO line_receipts(id,reply,created,claim_id,claim_until) VALUES(?,?,?,?,?)
@@ -231,7 +275,12 @@ async function deliverEvent(env,event,eid,origin){
   try{
     let reply;
     if(receipt.reply===pending){
-      const result=await eventReply(env,event,origin);
+      let result;
+      try{result=await eventReply(env,event,origin,signal);}
+      catch{
+        console.warn('LINE event processing failed');
+        result=answerFailed;
+      }
       reply=typeof result==='string'?{messages:[textMessage(result)]}:result;
       await run(db,'UPDATE line_receipts SET reply=? WHERE id=? AND claim_id=?',JSON.stringify(reply),eid,claim);
     }else reply=readReceipt(receipt.reply);
@@ -242,34 +291,50 @@ async function deliverEvent(env,event,eid,origin){
         !await first(db,ownedCourse+' AND c.id=?',userId,course)||await courseRevision(db,course)!==revision)
         reply={messages:[textMessage('課程或教材狀態已變更。'+selectPrompt)]};
     }
-    const response=await fetch('https://api.line.me/v2/bot/message/reply',{method:'POST',signal:AbortSignal.timeout(8000),
-      headers:{authorization:'Bearer '+env.LINE_CHANNEL_ACCESS_TOKEN,'content-type':'application/json'},
-      body:JSON.stringify({replyToken:event.replyToken,messages:reply.messages})});
-    if(!response.ok)return false;
+    const payload={replyToken:event.replyToken,messages:reply.messages};
+    const firstStatus=await sendToLine(env,'message/reply',payload,2800);
+    const retry=firstStatus===0||firstStatus>=500;
+    const status=retry?await sendToLine(env,'message/reply',payload,2800):firstStatus;
+    let delivered=status===200;
+    if((!retry&&status===400)||status===429)
+      delivered=await pushNotice(env,event,'replyFailed',answerFailed);
+    if(!delivered)return false;
     await run(db,"UPDATE line_receipts SET reply='' WHERE id=? AND claim_id=?",eid,claim);
+    console.info('LINE reply delivered');
     return true;
   }finally{
     await run(db,'UPDATE line_receipts SET claim_id=NULL,claim_until=NULL WHERE id=? AND claim_id=?',eid,claim);
   }
 }
 
-export async function line(req,env,user,path){
+export async function line(req,env,user,path,ctx){
   if(path==='/api/line-bind')return binding(req,env,user);
   if(path!=='/api/line-webhook'||req.method!=='POST')return json({error:'無此操作。'},404);
   if(!lineEnabled(env))return json({error:'此網站尚未連接 LINE 官方帳號。'},503);
   const raw=await req.arrayBuffer();
-  if(!await verifySignature(env.LINE_CHANNEL_SECRET,raw,req.headers.get('x-line-signature')))
+  if(!await verifySignature(env.LINE_CHANNEL_SECRET,raw,req.headers.get('x-line-signature'))){
+    console.warn('LINE webhook invalid signature');
     return json({error:'簽章無效。'},401);
+  }
   const {events}=JSON.parse(new TextDecoder().decode(raw));
   if(!Array.isArray(events))return json({error:'格式錯誤。'},400);
-  const origin=new URL(req.url).origin,db=env.DB;
-  for(const event of events){
-    if(event.source?.type!=='user'||!event.source.userId||!event.replyToken||
-      !(event.type==='message'&&event.message?.type==='text'||event.type==='postback'))continue;
-    const eid=event.webhookEventId??event.message?.id;
-    if(!eid)continue;
-    if(!await deliverEvent(env,event,eid,origin))return json({error:'LINE 回覆傳送失敗，請稍後重試。'},502);
-  }
-  if(events.length)await run(db,'DELETE FROM line_receipts WHERE created<?',Date.now()-3*86400000);
+  const supported=events.filter(event=>event?.source?.type==='user'&&event.source.userId&&event.replyToken&&
+    (event.webhookEventId||event.message?.id)&&
+    (event.type==='message'&&event.message?.type==='text'||event.type==='postback'));
+  console.info('LINE webhook accepted',events.length,supported.length);
+  if(!supported.length)return json({ok:true});
+  const origin=new URL(req.url).origin,signal=AbortSignal.timeout(19000);
+  const deliver=async()=>{
+    let success=true;
+    for(const event of supported){
+      const eid=event.webhookEventId||event.message.id;
+      if(!await deliverEvent(env,event,eid,origin,signal))success=false;
+    }
+    await run(env.DB,'DELETE FROM line_receipts WHERE created<?',Date.now()-3*86400000);
+    if(!success)console.warn('LINE webhook reply failed');
+    return success;
+  };
+  if(ctx?.waitUntil)ctx.waitUntil(deliver().catch(()=>console.error('LINE webhook processing failed')));
+  else if(!await deliver())return json({error:'LINE 回覆傳送失敗，請稍後重試。'},502);
   return json({ok:true});
 }

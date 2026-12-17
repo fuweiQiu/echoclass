@@ -79,7 +79,7 @@ async function application(req,env,ctx){
  if(p==='/api/reports'||p.startsWith('/api/reports/'))return reportsAPI(req,env,identity,p);
  if(identity?.demo&&(p.startsWith('/api/manage/')||p.startsWith('/api/line')))return json({error:'展示帳號只能操作公開示範課。'},403);
  const user=identity?.demo?null:identity;
- if(p.startsWith('/api/line'))return line(req,env,user,p);
+ if(p.startsWith('/api/line'))return line(req,env,user,p,ctx);
  if(p.startsWith('/api/manage/video-jobs/'))return mediaJobs(req,env,user,p);
  if(p.startsWith('/api/manage/'))return manage(req,env,user,p,ctx);
  if(!seeded)seeded=seed(db).catch(e=>{seeded=null;throw e});await seeded;
