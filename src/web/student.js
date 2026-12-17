@@ -147,7 +147,8 @@
     );
   }
   function nav(current) {
-    if (state.user?.mustChangePassword) return '<a href="#profile" class="active">我的帳號</a>';
+    if (state.user?.mustChangePassword) return '<a href="#profile" class="active" aria-current="page">' +
+      ic("user") + '<span class="nav-label">我的帳號</span></a>';
     const links = [
       ["home", "book", "我的教室"],
       ["line", "chat", "LINE 助教"],
@@ -172,7 +173,7 @@
           (id === current ? 'aria-current="page"' : "") +
           ">" +
           ic(icon) +
-          title +
+          '<span class="nav-label">' + title + "</span>" +
           "</a>",
       )
       .join("");
@@ -193,10 +194,10 @@
       '</span><div class="account">' +
       (state.user
         ? (state.user.mustChangePassword ? "" : '<a class="notification-link" id="notificationLink" href="#notices">' +
-          ic("bell") + '<span>通知</span><span id="notificationCount" class="notification-count" hidden></span></a>') +
-          '<a class="accountname" href="#profile">' +
-          e(state.user.name || state.user.email) +
-          '</a><button id="logout">登出</button>'
+          ic("bell") + '<span class="notification-label">通知</span><span id="notificationCount" class="notification-count" hidden></span></a>') +
+          '<a class="accountname" href="#profile" aria-label="我的帳號 · ' + e(state.user.name || state.user.email) + '">' +
+          ic("user") + '<span class="account-label">' + e(state.user.name || state.user.email) +
+          '</span></a><button id="logout">登出</button>'
         : '<a class="smallbutton" href="#login">' + ic("user") + "登入</a>") +
       '</div></header><main class="content" id="main" tabindex="-1"></main></div></div>';
     document
