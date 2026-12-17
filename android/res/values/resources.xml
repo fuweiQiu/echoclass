@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">回課 EchoClass</string>
+    <string name="connection_error">目前無法開啟回課。請確認網路連線後再試一次。</string>
+    <string name="retry">重新載入</string>
+    <string name="cannot_open_link">找不到能開啟此連結的應用程式。</string>
+    <string name="cannot_choose_file">找不到能選擇檔案的應用程式。</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#184C40</item>
+        <item name="android:statusBarColor">#263C37</item>
+        <item name="android:navigationBarColor">#263C37</item>
+        <item name="android:windowBackground">#F7F9F6</item>
+    </style>
+</resources>

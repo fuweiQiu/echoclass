@@ -41,6 +41,7 @@
     send: '<path d="m3 4 19 8-19 8 4-8zM7 12h15"/>',
     message: '<path d="M3 5h18v13H8l-5 3z"/><path d="M7 9h10m-10 5h6"/>',
     bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
+    download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   };
   const ic = (k) =>
     '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24">' +
@@ -285,7 +286,12 @@
     const featured=enrolled[0]||publicCourses[0];
     const makeTiles=courses=>courses.map(c=>tile(pathCourse(c.id),"book",c.title,c.description||"進入課程")).join("");
     const extraDemos=publicCourses.filter(c=>c.id!==featured?.id);
-    root.innerHTML=heading("我的教室",state.user?"選擇課程，繼續觀看影片或向教材提問。":"公開課程可直接觀看和提問。登入後可查看正式修課。")+
+    const androidDownload = navigator.userAgent.includes("EchoClassAndroid/") ? "" :
+      '<a class="smallbutton android-download" href="https://github.com/fuweiQiu/echoclass/releases/download/android-v1.0.0/EchoClass-Android.apk">' +
+      ic("download") + '下載 Android App</a>';
+    root.innerHTML='<div class="classrooms-heading">'+
+      heading("我的教室",state.user?"選擇課程，繼續觀看影片或向教材提問。":"公開課程可直接觀看和提問。登入後可查看正式修課。")+
+      androidDownload+'</div>'+
       (featured?feature(featured):'<p class="notice">目前沒有可用課程。</p>')+
       (enrolled.length>1?'<div class="sectionhead"><h2>我的其他課程</h2></div><div class="tiles">'+makeTiles(enrolled.slice(1))+'</div>':"")+
       (extraDemos.length?'<div class="sectionhead"><h2>公開示範課程</h2></div><div class="tiles">'+makeTiles(extraDemos)+'</div>':"")+

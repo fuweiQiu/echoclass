@@ -12,6 +12,12 @@
 
 需要瀏覽不同角色的示範頁面時，可查看下方的展示帳號。[FEATURES.md](FEATURES.md) 記錄各項功能與展示流程。
 
+## Android App
+
+在正式站的「我的教室」按「下載 Android App」，或從 [GitHub Releases 下載 APK](https://github.com/fuweiQiu/echoclass/releases/download/android-v1.0.0/EchoClass-Android.apk)。適用於 Android 8.0 以上，以 WebView 開啟正式站，需連網使用。
+
+Windows 開發環境使用 JDK 17 以上、Android SDK Platform 35 與 Build-Tools 35.0.1。設定 `JAVA_HOME` 和 `ANDROID_HOME` 後執行 `./android/build.ps1`，APK 位於 `dist/android/`。首次建立簽章才加 `-InitializeSigning`。簽章檔與 Windows 帳號保護的密碼儲存在 `%LOCALAPPDATA%\EchoClass\AndroidSigning`。發布更新時需保留同一把簽章金鑰並提高 `AndroidManifest.xml` 的 `versionCode`。
+
 ## 專案結構
 
 - [src/](src) 放網站前端、伺服器程式與共用模組。
