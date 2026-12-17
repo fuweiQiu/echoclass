@@ -106,7 +106,7 @@ function studentDash(data){
     buttons.unshift(link('繼續觀看 '+resume.title,'/?'+params,'btn'));
   }
   return [
-    title('學習總覽',data.demo?'展示學生帳號目前顯示四門公開課。':'查看觀看進度、影片測驗和提問紀錄。'),
+    title('學習總覽','查看觀看進度、影片測驗和提問紀錄。'),
     stats([['本週提問',s.week],['平均課程完成度',avg+'%'],['累計提問',s.questions],
       ['回答命中率',s.questions?percent(s.answered,s.questions)+'%':'—','有教材引用的回答比例']]),
     group(...buttons),
@@ -115,8 +115,8 @@ function studentDash(data){
       progress.value=c.completed;progress.max=c.videos||1;
       progress.setAttribute('aria-label',c.title+' 完成進度');
       const passed=c.quizzes_passed??0,failed=c.quizzes_failed??0;
-      const quiz=data.demo?[]:[node('span','測驗通過 '+passed+' · 未通過 '+failed+' · 未作答 '+Math.max(0,c.videos-passed-failed),'hint')];
-      return [link(c.title,courseHref(c.id)),node('span',c.completed+' / '+c.videos+' 部','hint'),progress,...quiz];
+      const quiz=node('span','測驗通過 '+passed+' · 未通過 '+failed+' · 未作答 '+Math.max(0,c.videos-passed-failed),'hint');
+      return [link(c.title,courseHref(c.id)),node('span',c.completed+' / '+c.videos+' 部','hint'),progress,quiz];
     },'目前沒有已發布的修課課程。')),
     panel('最近提問',list(recent,q=>[link(q.question,courseHref(q.course_id)),
       node('span',q.course_title+' · '+date(q.created_at),'hint')],'目前沒有提問紀錄。')))
@@ -126,11 +126,10 @@ function studentDash(data){
 function teacherDash(data){
   const {stats:s,uploads,references}=data;
   return [
-    title('教師總覽',data.demo?'查看示範教材及教師總覽。':'查看授課教材、處理狀態與學生常引用的影片。'),
+    title('教師總覽','查看授課教材、處理狀態與學生常引用的影片。'),
     stats([['授課課程',s.courses],['課程影片',s.videos],['可檢索片段',s.segments],['學生累計提問',s.questions]]),
-    data.demo?group(link('查看教學管理展示','#manage','btn')):
-      group(link('上傳教材','#manage','btn'),link('管理課程','#manage','btn secondary')),
-    pair(panel(data.demo?'示範教材':'最近上傳',list(uploads,u=>[link(u.title,data.demo?courseHref(u.course_id):manageHref(u.course_id)),
+    group(link('上傳教材','#manage','btn'),link('管理課程','#manage','btn secondary')),
+    pair(panel('最近上傳',list(uploads,u=>[link(u.title,manageHref(u.course_id)),
       node('span',u.course_title+' · '+(videoStates[u.status]??u.status),'hint')],'目前沒有上傳紀錄。')),
     panel('最常被引用的影片',list(references,v=>[link(v.title,manageHref(v.course_id)),
       node('span',amount.format(v.citations)+' 次引用','hint')],'目前沒有教材引用紀錄。')))
@@ -142,7 +141,7 @@ function administratorDash(data,api){
   const total=users.reduce((sum,u)=>sum+u.total,0),activeStudents=users.find(row=>row.role==='student')?.active??0;
   const buckets=Object.fromEntries(usage.map(u=>[u.kind,u.total]));
   const servicesPanel=panel('系統服務',list(services,v=>[node('strong',v.name),node('span',v.status,'hint')],'正式管理員可查看服務狀態。'));
-  if(!data.demo){
+  {
     const status=statusBox(),refresh=button('重新檢查服務'),issues=node('div');
     const counts=services.find(item=>item.name==='語音轉文字')?.status??'';
     servicesPanel.replaceChildren(node('h2','系統服務'),group(refresh),status,issues,node('p',counts,'hint'));
@@ -161,16 +160,16 @@ function administratorDash(data,api){
     queueMicrotask(()=>{if(servicesPanel.isConnected)void probe();});
   }
   return [
-    title('系統總覽',data.demo?'展示資料 · 管理權限及個人資料需要正式管理員帳號。':'掌握使用情形、服務設定與帳號狀態。'),
-    stats([['使用者',data.demo?'—':total],['課程影片',s.videos],['可檢索片段',s.segments],['累計提問',s.questions]]),
-    ...(!data.demo?[group(link('管理使用者','#users','btn'),link('管理課程與教材','#manage','btn secondary'),
-      link('發布系統公告','#notices','btn secondary'))]:[]),
+    title('系統總覽','掌握使用情形、服務設定與帳號狀態。'),
+    stats([['使用者',total],['課程影片',s.videos],['可檢索片段',s.segments],['累計提問',s.questions]]),
+    group(link('管理使用者','#users','btn'),link('管理課程與教材','#manage','btn secondary'),
+      link('發布系統公告','#notices','btn secondary'),link('處理隱私與無障礙申請','#requests','btn secondary')),
     pair(panel('使用者分布',list(Object.entries(roleNames),([key,label])=>{
       const count=users.find(u=>u.role===key);
-      return [node('strong',label),node('span',data.demo?'展示模式':(count?.total??0)+' 人 · '+(count?.active??0)+' 人啟用','hint')];
-    },''),node('p',data.demo?'LINE 綁定率 · —':'LINE 綁定率 · '+percent(lineLinked,activeStudents)+'%（'+lineLinked+' / '+activeStudents+'）','hint')),
+      return [node('strong',label),node('span',(count?.total??0)+' 人 · '+(count?.active??0)+' 人啟用','hint')];
+    },''),node('p','LINE 綁定率 · '+percent(lineLinked,activeStudents)+'%（'+lineLinked+' / '+activeStudents+'）','hint')),
     servicesPanel),
-    panel('本月使用統計',stats(Object.entries(activityNames).map(([id,label])=>[label,data.demo?'—':buckets[id]??0]))),
+    panel('本月使用統計',stats(Object.entries(activityNames).map(([id,label])=>[label,buckets[id]??0]))),
     panel('最近使用事件',list(events,v=>[node('strong',activityNames[v.kind]??v.kind),
       node('span',[v.user_name||'使用者',v.course_title,date(v.created_at)].filter(Boolean).join(' · '),'hint')],'目前沒有事件。'))
   ];
@@ -265,7 +264,7 @@ export async function renderNotices(root,{api,user,updateUnread}){
   const holder=panel('通知收件匣',group(readAll),status,items,more);
   readAll.disabled=true;more.hidden=true;
   root.replaceChildren(title('站內通知'),holder);
-  if(user.role==='admin'&&!user.demo){
+  if(user.role==='admin'){
     const headline=controls('公告標題','text'),body=controls('公告內容','textarea'),urgent=controls('緊急公告','checkbox');
     headline.input.required=true;headline.input.maxLength=100;
     body.input.required=true;body.input.maxLength=2000;body.input.rows=4;
@@ -353,7 +352,7 @@ export async function renderLine(root,{api,user,course}){
   const help='取得一次性綁定碼，將訊息傳給 LINE 官方帳號，即可從聊天室提問。';
   const pageTitle=title('LINE 課程助教',course?.title??help);
   if(!user){root.replaceChildren(pageTitle,panel('登入後開始',link('登入以綁定','#login','btn')));return;}
-  if(user.role!=='student'||user.demo){
+  if(user.role!=='student'){
     root.replaceChildren(pageTitle,panel('LINE 綁定',node('p','請用正式學生帳號登入後綁定。')));
     return;
   }
@@ -361,8 +360,10 @@ export async function renderLine(root,{api,user,course}){
   if(!root.isConnected)return;
   const status=statusBox(),result=node('div',null,'eng-line-result');
   const note=node('p',binding.linked?'已綁定 LINE'+(binding.courseTitle?' · 目前課程：'+binding.courseTitle:''):'尚未綁定 LINE。');
+  const privacy=node('p','綁定後，LINE 會處理聊天室訊息，回課會保存綁定資料與學習問答。','hint');
+  privacy.append(' 詳見',link('隱私權政策','/privacy'),'。');
   const buttons=group();
-  root.replaceChildren(pageTitle,panel('連結 LINE 帳號',note,buttons,status,result));
+  root.replaceChildren(pageTitle,panel('連結 LINE 帳號',note,privacy,buttons,status,result));
   if(!binding.enabled)result.append(node('p','正式站尚未啟用 LINE 官方帳號。你仍可在課程頁提問。','notice'));
   if(binding.linked)buttons.append(button('解除綁定',async event=>{
     const trigger=event.currentTarget;

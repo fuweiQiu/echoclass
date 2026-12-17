@@ -29,7 +29,7 @@ export async function questionSharingAvailability(db,course,user){
     WHERE c.id=? AND c.published=1`,course);
   if(recipient?.recipient)return {available:true,reason:null};
   return {available:false,reason:recipient?.teacher_id==='system'?
-    '公開示範課沒有授課教師，提問仍會保存在你的紀錄。':
+    '這門課目前沒有指派授課教師，提問仍會保存在你的紀錄。':
     '這門課目前沒有可接收分享的授課教師。'};
 }
 

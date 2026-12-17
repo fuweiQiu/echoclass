@@ -216,7 +216,7 @@ export async function manage(req,env,user,path=new URL(req.url).pathname,ctx) {
     }
     if(!get&&route==='delete-course') {
       const course=await courseAccess(db,user,data.course_id||'',true);
-      if(course.public_demo)fail(403,'內建示範課程可封存。');
+      if(course.public_demo)fail(403,'課程列表中的課程可透過封存下架。');
       if(data.confirmation!==course.title)fail(400,'請輸入完整課程名稱以確認。');
       const result=await run(db,"DELETE FROM courses WHERE id=? AND title=? AND (?='admin' OR teacher_id=?)",course.id,course.title,user.role,user.id);
       if(!result.meta.changes)fail(409,'課程內容已變更，請重新整理。');

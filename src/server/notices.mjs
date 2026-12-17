@@ -19,12 +19,11 @@ const visible=`FROM platform_announcements a
 const unread=(db,user)=>db.prepare('SELECT count(*) AS unread '+visible+' AND r.read_at IS NULL').bind(user.id).first();
 
 export async function countNotices(db,user){
-  return !user||user.demo||user.mustChangePassword?0:(await unread(db,user)).unread;
+  return !user||user.mustChangePassword?0:(await unread(db,user)).unread;
 }
 
 export async function noticeAPI(req,db,user){
   if(!user)return json({error:'請先登入。'},401);
-  if(user.demo)return req.method==='GET'?json({items:[],unread:0,next:null}):json({error:'展示帳號沒有個人通知。'},403);
   if(req.method==='GET'){
     const before=new URL(req.url).searchParams.get('before')??'';
     if(before&&!/^\d{1,15}$/.test(before))return json({error:'通知頁碼無效。'},400);

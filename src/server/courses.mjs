@@ -7,9 +7,9 @@ export function canManageCourse(course,user) {
   return Boolean(course&&course.teacher_id!=='system'&&(user?.role==='admin'||(user?.role==='teacher'&&course.teacher_id===user.id)));
 }
 export async function canReadCourse(db,course,user) {
-  if(!course)return false;
+  if(!course||!user||user.mustChangePassword)return false;
+  // The legacy public_demo flag now controls which published courses allow self-enrollment.
   if(course.public_demo&&course.published===COURSE_STATE.published)return true;
-  if(!user||user.mustChangePassword)return false;
   if(canManageCourse(course,user))return true;
   if(user.role!=='student'||course.published!==COURSE_STATE.published)return false;
   return Boolean(await db.prepare('SELECT 1 AS enrolled FROM enrollments WHERE course_id=? AND user_id=?').bind(course.id,user.id).first());

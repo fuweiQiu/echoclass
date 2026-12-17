@@ -56,6 +56,53 @@ textarea:focus-visible {
 .skip:focus {
   left: 1rem;
 }
+.site-footer {
+  padding: 1rem clamp(1rem, 4vw, 3.6rem) calc(1rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  color: var(--green);
+}
+.site-footer nav, .entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem 1rem;
+}
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  text-underline-offset: .2em;
+}
+.policy-page {
+  max-inline-size: 78ch;
+}
+.policy-page h2:not(:first-child) {
+  margin-top: 1.55rem;
+}
+.policy-page li + li {
+  margin-top: .45rem;
+}
+.policy-page a {
+  color: var(--green);
+  text-decoration: underline;
+}
+.skip:focus-visible {
+  z-index: 100;
+}
+@media (max-width: 680px) {
+  .site-footer {
+    grid-area: 3 / 1 / 4 / -1;
+    min-width: 0;
+    padding-bottom: calc(var(--phone-nav-height, 4.25rem) + env(safe-area-inset-bottom) + 1rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 .boot {
   padding: 3rem;
 }

@@ -2,11 +2,6 @@ import {bootstrapHash} from './generated.mjs';
 
 const TTL=15*60*1000;
 const FIVE=5;
-const demoAccounts={
-  student:{id:'demo-student',email:'student',name:'展示學生',role:'student'},
-  teacher:{id:'demo-teacher',email:'teacher',name:'展示教師',role:'teacher'},
-  admin:{id:'demo-admin',email:'admin',name:'展示管理員',role:'admin'},
-};
 export const json=(data,status=200,headers={})=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}});
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -40,11 +35,11 @@ function cookie(req,sid,maxAge){
   return 'echo_session='+sid+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+maxAge+(new URL(req.url).protocol==='https:'?'; Secure':'');
 }
 async function signIn(req,db,user,previous){
-  const sid=crypto.randomUUID(), age=user.demo?7200:604800;
+  const sid=crypto.randomUUID(), age=604800;
   if(previous)await run(db,'DELETE FROM sessions WHERE id=?',previous);
   const session=db.prepare('INSERT INTO sessions VALUES(?,?,?)').bind(await digest(sid),user.id,Date.now()+age*1000);
-  if(user.demo)await session.run();
-  else await db.batch([session,db.prepare("INSERT INTO activity_events(id,kind,user_id,user_name) VALUES(?,'login',?,?)").bind('login:'+crypto.randomUUID(),user.id,user.name)]);
+  await db.batch([db.prepare('DELETE FROM sessions WHERE expires<=?').bind(Date.now()),session,
+    db.prepare("INSERT INTO activity_events(id,kind,user_id,user_name) VALUES(?,'login',?,?)").bind('login:'+crypto.randomUUID(),user.id,user.name)]);
   return json({ok:true,user},200,{'Set-Cookie':cookie(req,sid,age)});
 }
 export async function resolveSession(req,db){
@@ -53,8 +48,6 @@ export async function resolveSession(req,db){
   const session=await digest(token);
   const entry=await first(db,'SELECT user_id FROM sessions WHERE id=? AND expires>?',session,Date.now());
   if(!entry)return {session,user:null};
-  const demo=Object.values(demoAccounts).find(account=>account.id===entry.user_id);
-  if(demo)return {session,user:{...demo,demo:true}};
   const user=await first(db,'SELECT id,email,name,role,must_change_password FROM users WHERE id=? AND disabled=0',entry.user_id);
   return {session,user:user?publicUser(user):null};
 }
@@ -67,17 +60,17 @@ function lockout(until){
   return json({error:'登入失敗已達 5 次，請於 '+Math.ceil(retry/60)+' 分鐘後再試。',retryAfter:retry},429,{'Retry-After':String(retry)});
 }
 async function login(req,db,path,data,session){
-  const email=emailOf(data.email),password=data.password,demo=Object.hasOwn(demoAccounts,email)?demoAccounts[email]:null;
-  if((!validEmail(email)&&!demo)||typeof password!=='string'||!password.length||password.length>160)
-    return json({error:'請輸入有效的 Email 或展示帳號及密碼。'},400);
+  const email=emailOf(data.email),password=data.password;
+  if(!validEmail(email)||typeof password!=='string'||!password.length||password.length>160)
+    return json({error:'請輸入有效的電子郵件與密碼。'},400);
   const selectedRole=path==='/api/admin/login'?'admin':data.role||'student';
   if(path!=='/api/admin/login'&&!['student','teacher'].includes(selectedRole))
     return json({error:'請從管理員專用入口登入。'},403);
-  const bucket=await digest('login|'+email+(demo?'|'+ip(req):''));
+  const bucket=await digest('login|'+email);
   const now=Date.now(),state=await first(db,'SELECT attempts,expires FROM auth_limits WHERE bucket=?',bucket);
   if(state?.attempts>=FIVE&&state.expires>now)return lockout(state.expires);
-  const row=demo||await first(db,'SELECT * FROM users WHERE email=?',email);
-  const matched=demo?equal(password,'1234'):await verify(password,row);
+  const row=await first(db,'SELECT * FROM users WHERE email=?',email);
+  const matched=await verify(password,row);
   if(!matched||!row){
     const failure=await first(db,`INSERT INTO auth_limits VALUES(?,1,?)
       ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
@@ -89,11 +82,14 @@ async function login(req,db,path,data,session){
   await run(db,'DELETE FROM auth_limits WHERE bucket=?',bucket);
   if(row.disabled)return json({code:'ACCOUNT_DISABLED',error:'此帳號已停用。'},403);
   if(row.role!==selectedRole)return json({code:'LOGIN_ROLE_MISMATCH',error:'帳號身分與選擇的登入入口不符。'},403);
-  if(!demo){
-    const setup=await first(db,'SELECT digest FROM account_initial_codes WHERE user_id=?',row.id);
-    if(setup)return activateAtLogin(req,db,row,data,session,setup.digest);
+  const setup=await first(db,'SELECT digest FROM account_initial_codes WHERE user_id=?',row.id);
+  if(setup)return activateAtLogin(req,db,row,data,session,setup.digest);
+  if(password.length<8&&!row.must_change_password){
+    const changed=await run(db,'UPDATE users SET must_change_password=1 WHERE id=? AND password=?',row.id,row.password);
+    if(!changed.meta.changes)return json({error:'密碼已更新，請重新登入。'},409);
+    row.must_change_password=1;
   }
-  return signIn(req,db,demo?{...demo,demo:true}:publicUser(row),session);
+  return signIn(req,db,publicUser(row),session);
 }
 async function activateAtLogin(req,db,user,data,session,codeHash){
   if(typeof data.activation!=='string'||!data.activation.trim())
@@ -182,6 +178,10 @@ async function reset(req,env,path,data){
   return results[0].meta.changes?json({ok:true}):json({error:'驗證碼已失效，請重新取得。'},400);
 }
 async function avatar(req,db,user){
+  if(req.method==='DELETE'){
+    await run(db,'DELETE FROM account_avatars WHERE user_id=?',user.id);
+    return json({ok:true});
+  }
   if(req.method==='GET'){
     const img=await first(db,'SELECT mime,image FROM account_avatars WHERE user_id=?',user.id);
     if(!img)return json({error:'尚未上傳頭像。'},404);
@@ -209,7 +209,6 @@ export async function accountAPI(req,env,path,user,session){
   }
   if(path==='/api/account'||path==='/api/account/avatar'){
     if(!user)return json({error:'請先登入。'},401);
-    if(user.demo)return json({error:'展示帳號使用固定資料，請以正式帳號使用個人設定。'},403);
     if(path.endsWith('/avatar'))return avatar(req,db,user);
     if(req.method==='GET')return json({user,hasAvatar:!!await first(db,'SELECT 1 FROM account_avatars WHERE user_id=?',user.id)});
     if(req.method!=='POST')return json({error:'不支援此方法。'},405);

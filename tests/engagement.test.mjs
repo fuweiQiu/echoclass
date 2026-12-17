@@ -746,7 +746,7 @@ test('video quizzes unlock after watching, scope the evidence, and report pass o
   const quiz=(body,user=student,video='vid-2')=>request('/api/quiz?course_id=course-2&video_id='+video,{user,body});
   assert.equal((await quiz(undefined,second)).status,403);
   assert.equal((await quiz(undefined,teacher)).status,403);
-  assert.equal((await request('/api/quiz?course_id=demo')).status,403);
+  assert.equal((await request('/api/quiz?course_id=demo')).status,401);
   assert.equal((await quiz({action:'start'},student,'vid-3')).data.code,'QUIZ_VIDEO_DENIED');
   assert.equal((await quiz({action:'start'})).data.code,'QUIZ_WATCH_REQUIRED');
   const playback={course_id:'course-2',video_id:'vid-2',view_id:randomUUID()};
@@ -788,7 +788,7 @@ test('video quizzes unlock after watching, scope the evidence, and report pass o
   assert.equal(confirmed,2);
 });
 
-test('single-video legacy post-test results migrate and the demo teacher is confined to sample data',async t=>{
+test('single-video legacy quiz results migrate and retired demo accounts cannot sign in',async t=>{
   const {db,request}=await classroom(t,db=>{
     const save=db.prepare("INSERT INTO course_quiz_attempts(id,user_id,course_id,revision,phase,state,started_at,items,answers,score) VALUES(?,'student','course-2',0,?,'graded',1,?,'[0]',1)");
     save.run(randomUUID(),'pre',JSON.stringify([{source:{video_id:'vid-2'}}]));
@@ -797,15 +797,14 @@ test('single-video legacy post-test results migrate and the demo teacher is conf
   });
   assert.deepEqual({...db.prepare('SELECT video_id,passed FROM video_quiz_attempts').get()},{video_id:'vid-2',passed:1});
   assert.equal(db.prepare('SELECT count(*) n FROM course_quiz_attempts').get().n,3);
-  const login=body=>request('/api/login',{body:{email:'teacher',password:'1234',...body}});
-  assert.equal((await login({role:'student'})).status,403);
-  const teacher=await login({role:'teacher'});
-  assert.equal(teacher.data.user.demo,true);
-  const overview=await request('/api/dashboard',{user:teacher});
-  assert.equal(overview.data.role,'teacher');
-  assert.equal(overview.data.uploads.length,4);
-  assert.equal((await request('/api/manage/courses',{user:teacher})).status,403);
-  assert.equal((await request('/api/course?id=course-2',{user:teacher})).status,403);
+  for(const role of ['student','teacher','admin']){
+    const result=await request(role==='admin'?'/api/admin/login':'/api/login',{body:{email:role,role,password:'1234'}});
+    assert.equal(result.status,400);
+    assert.equal(result.cookie,undefined);
+  }
+  const token=randomUUID();
+  db.prepare("INSERT INTO sessions VALUES(?,'demo-teacher',?)").run(createHash('sha256').update(token).digest('hex'),Date.now()+60000);
+  assert.equal((await request('/api/me',{headers:{cookie:'echo_session='+token}})).data.user,null);
 });
 
 test('question sharing is private by default, bound to the instructor, and recalled from summaries and short topics',async t=>{
@@ -955,37 +954,47 @@ test('chapter maps publish video lessons and placeholders without replacing exis
   db.prepare("DELETE FROM videos WHERE id='vid-2'").run();
   assert.equal((await readClassroom()).data.chapters[0].lessons[0].videoId,null);
   db.prepare("INSERT OR IGNORE INTO courses(id,title,teacher_id,published,public_demo) VALUES('demo-python','Python 入門','system',1,1)").run();
-  const demo=(await request('/api/course?id=demo-python')).data;
+  const demo=(await request('/api/course?id=demo-python',{user:student})).data;
   assert.ok(demo.chapters.length>=3);
   assert.ok(demo.learningMap.nodes.some(node=>node.prerequisites.length>1));
   assert.equal(demo.learningMap.nodes.filter(node=>node.videoId).length,4);
 });
 
-test('the opening quarter of every public demo has playable indexed material',async t=>{
+test('the public catalog exposes no lessons and signed-in members can play and read captions',async t=>{
   const {default:demoWorker}=await import('../dist/server/index.js?public-intro');
-  const {db,request}=await classroom(t,undefined,demoWorker);
+  const {db,request,signIn}=await classroom(t,undefined,demoWorker);
+  const guest=await request('/api/courses');
+  assert.equal(guest.data.courses.length,4);
+  assert.ok(guest.data.courses.every(item=>Object.keys(item).length===4&&item.open_to_members===1));
+  for(const path of ['/api/course?id=demo','/demo.mp4','/intro-media/python-variables-types.vtt',
+    '/api/captions?course_id=demo&video=demo-video','/api/ask','/api/dashboard']){
+    assert.equal((await request(path)).status,401,path);
+  }
+  const member=await signIn('second');
+  assert.equal((await request('/api/course?id=course-2',{user:member})).status,403);
   for(const id of ['demo','demo-media','demo-statistics','demo-python']){
-    const response=await request('/api/course?id='+id);
+    const response=await request('/api/course?id='+id,{user:member});
     assert.equal(response.status,200);
     const {learningMap,videos}=response.data;
     const opening=learningMap.nodes.slice(0,Math.ceil(learningMap.nodes.length/4));
     for(const node of opening){
       const video=videos.find(item=>item.id===node.videoId);
       assert.ok(video,'missing opening lesson '+id+' / '+node.id);
-      const media=await request(video.url,{headers:{Range:'bytes=0-63'}});
+      const media=await request(video.url,{user:member,headers:{Range:'bytes=0-63'}});
       assert.equal(media.status,206);
       assert.equal(media.headers.get('content-type'),'video/mp4');
       assert.equal(media.data.length,64);
+      assert.match(media.headers.get('cache-control'),/no-store/);
       assert.ok(db.prepare('SELECT id FROM segments WHERE video_id=?').get(video.id));
       if(id==='demo-python'){
-        const captions=await request(video.captions);
+        const captions=await request(video.captions,{user:member});
         assert.equal(captions.status,200);
         assert.match(captions.headers.get('content-type'),/^text\/vtt/);
         assert.match(new TextDecoder().decode(captions.data),/^WEBVTT\n\n00:00:00\.000 -->/);
       }
     }
   }
-  const answer=await request('/api/ask',{body:{course_id:'demo-python',question:'True 和 False 代表什麼？'}});
+  const answer=await request('/api/ask',{user:member,body:{course_id:'demo-python',question:'True 和 False 代表什麼？'}});
   assert.equal(answer.data.status,'answered');
   assert.ok(answer.data.sources.some(item=>item.video_id==='python-variables-types'));
 });
@@ -1007,7 +1016,7 @@ test('formal students keep public demo questions in the dashboard and can see wh
   assert.deepEqual((await request('/api/dashboard',{user:other})).data.recent,[]);
   const demo=await request('/api/course?id='+course,{user:student});
   assert.equal(demo.data.questionSharing.available,false);
-  assert.match(demo.data.questionSharing.reason,/公開示範課沒有授課教師/);
+  assert.match(demo.data.questionSharing.reason,/沒有指派授課教師/);
   assert.equal((await request('/api/question-sharing?course_id='+course,{user:student})).data.items[0].id,ask.data.id);
   assert.equal((await request('/api/question-sharing',{user:student,body:{course_id:course,id:ask.data.id,shared:true}})).status,409);
   const formal=await request('/api/course?id=course-2',{user:student});
@@ -1021,19 +1030,47 @@ test('formal students keep public demo questions in the dashboard and can see wh
   assert.equal(recall.data.shared,false);
 });
 
-test('an assigned public demo stays public and accepts consent for its formal instructor',async t=>{
+test('an open course accepts sharing with its instructor from a signed-in member',async t=>{
   const {db,request,signIn}=await classroom(t);
   const teacher=await signIn('teacher'),student=await signIn('second');
   db.prepare("UPDATE courses SET public_demo=1 WHERE id='course-2'").run();
-  const course=await request('/api/course?id=course-2');
+  assert.equal((await request('/api/course?id=course-2')).status,401);
+  const course=await request('/api/course?id=course-2',{user:student});
   assert.equal(course.status,200);
-  assert.equal(course.data.course.public_demo,1);
+  assert.equal(course.data.course.open_to_members,1);
   assert.equal(course.data.course.teacher_name,'teacher');
   const response=await request('/api/ask',{user:student,body:{course_id:'course-2',question:'中位數是什麼？'}});
   assert.equal(response.data.status,'answered');
   assert.equal((await request('/api/question-sharing',{user:student,body:{course_id:'course-2',id:response.data.id,shared:true}})).status,200);
   const feedback=await request('/api/manage/question-feedback?course=course-2',{user:teacher});
   assert.equal(feedback.data.items[0].question,'中位數是什麼？');
+});
+
+test('privacy and accessibility cases can be submitted publicly and processed only by an administrator',async t=>{
+  const {request,signIn,env}=await classroom(t);
+  const admin=await signIn('admin'),teacher=await signIn('teacher');
+  env.PRIVACY_OPERATOR_NAME='課務服務團隊';
+  assert.equal((await request('/api/me')).data.privacyOperator,'課務服務團隊');
+  for(const page of ['/privacy','/accessibility','/terms','/support']){
+    const result=await request(page);
+    assert.equal(result.status,200);
+    assert.match(result.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  }
+  const body={kind:'access',email:'member@example.test',details:'申請閱覽學習紀錄。'};
+  assert.equal((await request('/api/privacy-request',{body,headers:{origin:'https://other.example.test'}})).status,403);
+  const submitted=await request('/api/privacy-request',{body});
+  assert.equal(submitted.status,201);
+  const path='/api/admin/privacy-requests';
+  assert.equal((await request(path)).status,401);
+  assert.equal((await request(path,{user:teacher})).status,403);
+  const {items}= (await request(path,{user:admin})).data;
+  assert.equal(items[0].id,submitted.data.id);
+  assert.equal(items[0].email,body.email);
+  const update={id:items[0].id,updated_at:items[0].updated_at,status:'closed'};
+  assert.equal((await request(path,{user:teacher,body:update})).status,403);
+  assert.equal((await request(path,{user:admin,body:update})).status,200);
+  assert.equal((await request(path,{user:admin,body:update})).status,409);
+  assert.equal((await request(path,{user:admin})).data.items[0].status,'closed');
 });
 
 test('students can share completed questions with insufficient evidence and recall them',async t=>{

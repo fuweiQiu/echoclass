@@ -13,6 +13,7 @@
     busy: false,
   };
   let generation = 0;
+  let returnAfterLogin = "";
   const incoming = new URLSearchParams(location.search);
   let destination = incoming.get("course")
     ? {
@@ -22,9 +23,7 @@
       }
     : null;
   function openDestination() {
-    return destination && (same(destination.course, "demo") || state.user)
-      ? pathCourse(destination.course).slice(1)
-      : null;
+    return destination ? pathCourse(destination.course).slice(1) : null;
   }
   const icons = {
     brand: '<path d="M4 5v14l8-4 8 4V5l-8 4z"/><path d="M12 9v6"/>',
@@ -140,7 +139,9 @@
       decoded = decodeURIComponent(id || "");
       item = decodeURIComponent(detail || "");
     } catch {}
-    return { page: page || (isAdminPath() ? state.user?.role === "admin" ? "dashboard" : "admin" : state.user ? "dashboard" : "home"), id: decoded, item };
+    const infoPage=location.pathname.slice(1);
+    return { page: page || (["privacy","terms","accessibility","support"].includes(infoPage)?infoPage:
+      isAdminPath() ? state.user?.role === "admin" ? "dashboard" : "admin" : state.user ? "dashboard" : "home"), id: decoded, item };
   }
   function isStaff() {
     return ["teacher", "admin"].includes(
@@ -151,7 +152,7 @@
     if (state.user?.mustChangePassword) return '<a href="#profile" class="active" aria-current="page">' +
       ic("user") + '<span class="nav-label">我的帳號</span></a>';
     const links = [
-      ["home", "book", "我的教室"],
+      ["home", "book", state.user?"我的教室":"課程列表"],
       ["line", "chat", "LINE 助教"],
       ["feedback", "message", "問題回報"],
     ];
@@ -200,7 +201,9 @@
           ic("user") + '<span class="account-label">' + e(state.user.name || state.user.email) +
           '</span></a><button id="logout">登出</button>'
         : '<a class="smallbutton" href="#login">' + ic("user") + "登入</a>") +
-      '</div></header><main class="content" id="main" tabindex="-1"></main></div></div>';
+      '</div></header><main class="content" id="main" tabindex="-1"></main>'+
+      '<footer class="site-footer"><nav aria-label="網站資訊"><a href="/privacy">隱私權政策</a><a href="/terms">使用條款</a>'+
+      '<a href="/accessibility">無障礙聲明</a><a href="/support">聯絡與申請</a></nav></footer></div></div>';
     document
       .querySelector("#logout")
       ?.addEventListener("click", async (event) => {
@@ -248,7 +251,7 @@
     return (
       '<article class="feature"><div class="copy"><span class="eyebrow">' +
       ic("book") +
-      (course.public_demo ? "公開示範課程" : "我的課程") +
+      (course.open_to_members ? "開放選修" : "我的課程") +
       "</span><h2>" +
       e(course.title) +
       "</h2><p>" +
@@ -281,8 +284,8 @@
     const result = await api("/api/courses");
     if (token !== generation) return;
     state.courses = result.courses || [];
-    const publicCourses=state.courses.filter(c=>c.public_demo);
-    const enrolled=state.courses.filter(c=>!c.public_demo);
+    const publicCourses=state.courses.filter(c=>c.open_to_members);
+    const enrolled=state.courses.filter(c=>!c.open_to_members);
     const featured=enrolled[0]||publicCourses[0];
     const makeTiles=courses=>courses.map(c=>tile(pathCourse(c.id),"book",c.title,c.description||"進入課程")).join("");
     const extraDemos=publicCourses.filter(c=>c.id!==featured?.id);
@@ -290,11 +293,11 @@
       '<a class="smallbutton android-download" href="https://github.com/fuweiQiu/echoclass/releases/download/android-v1.0.0/EchoClass-Android.apk">' +
       ic("download") + '下載 Android App</a>';
     root.innerHTML='<div class="classrooms-heading">'+
-      heading("我的教室",state.user?"選擇課程，繼續觀看影片或向教材提問。":"公開課程可直接觀看和提問。登入後可查看正式修課。")+
+      heading(state.user?"我的教室":"課程列表",state.user?"選擇課程，繼續觀看影片或向教材提問。":"瀏覽課程簡介。登入後即可進入開放選修的教室。")+
       androidDownload+'</div>'+
       (featured?feature(featured):'<p class="notice">目前沒有可用課程。</p>')+
       (enrolled.length>1?'<div class="sectionhead"><h2>我的其他課程</h2></div><div class="tiles">'+makeTiles(enrolled.slice(1))+'</div>':"")+
-      (extraDemos.length?'<div class="sectionhead"><h2>公開示範課程</h2></div><div class="tiles">'+makeTiles(extraDemos)+'</div>':"")+
+      (extraDemos.length?'<div class="sectionhead"><h2>'+ (state.user?"開放選修課程":"其他課程") +'</h2></div><div class="tiles">'+makeTiles(extraDemos)+'</div>':"")+
       '<div class="sectionhead"><h2>學習工具</h2></div><div class="quickgrid">' +
       tile(
         "#line",
@@ -336,7 +339,7 @@
   let stopPlayback,stopChat;
   async function coursePage(root) {
     const d=state.data, course=state.course;
-    const signedIn=!!state.user&&!state.user.demo;
+    const signedIn=!!state.user;
     const tracked=signedIn&&state.user.role==="student";
     const [{mountChat,trackPlayback},quizModule,feedbackModule]=await Promise.all([
       import("/learning-ui.js"),tracked?import("/quiz-ui.js"):null,tracked?import("/feedback-ui.js"):null
@@ -346,13 +349,13 @@
     root.innerHTML =
       '<a class="backlink" href="#home">'+ic("back")+'返回我的教室</a>'+heading(course.title,course.description)+
       (d.course?.teacher_name?'<p class="hint">授課教師 · '+e(d.course.teacher_name)+'</p>':'')+
-      (tracked&&!course.public_demo?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
+      (tracked?'<p><a class="btn secondary" href="#line/'+encodeURIComponent(course.id)+'">'+ic("chat")+' 用 LINE 詢問這門課</a></p>':'')+
       '<div class="classgrid"><div><section class="panel"><div id="player"></div><div class="videotitle"><h2 id="vidtitle"></h2><span class="hint" id="watchStatus"></span></div><div id="progressAlert" role="status" hidden></div></section>'+
       ((d.learningMap||d.videos.length)?'<section class="panel classroom-map"><h2>課程學習地圖</h2><div id="learningMap"></div></section>':'')+
       (tracked?'<section class="panel" id="courseQuiz" hidden><div class="split"><div><h2>影片小測驗</h2><p class="hint" id="quizState" aria-live="polite"></p></div><button type="button" class="smallbutton" id="quizOpen"></button></div></section>':'')+
-      '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint">每則最多 50 字。點選回答附上的時間即可回到影片。</p>'+
+      '<section class="panel" id="questions"><h2>'+ic("chat")+' 課程問答</h2><p class="hint" id="questionHelp">每則最多 50 字。點選回答附上的時間即可回到影片。請避免在問題中填寫個人資料。</p>'+
       (tracked?'<div id="questionSharing"></div>':'')+'<div id="chat" class="chat" aria-live="polite"></div>'+
-      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
+      '<form class="ask" id="ask"><label>你的問題<textarea name="question" rows="2" aria-describedby="questionHelp" placeholder="'+e(example?'例如：'+example:'輸入與這門課有關的問題')+'" required></textarea></label><button class="btn">'+ic("send")+'送出</button></form><div id="askStatus" role="status" hidden></div></section></div>'+
       '<div><section class="panel lessonrail"><div class="split"><h2>教室章節</h2><span class="hint">'+d.videos.length+' 部影片</span></div><div id="lessonList" class="lessonlist"></div>'+
       (tracked?'<p class="hint" id="progressText"></p><div class="progressbar" aria-hidden="true"><i id="progressBar"></i></div>':
        (!signedIn?'<p class="hint"><a href="#login">登入正式學生帳號</a>可儲存學習進度。</p>':""))+
@@ -530,6 +533,7 @@
     state.user = me.user;
     state.unread = me.unread || 0;
     state.resetEnabled = me.resetEnabled;
+    state.privacyOperator = me.privacyOperator;
   }
   function auth(root, page) {
     const setup = page === "setup", reg = page === "register", admin = page === "admin";
@@ -541,18 +545,18 @@
       (setup ? '<label>初始化憑證<input class="field" type="password" name="token" required autocomplete="off"></label>' : "") +
       (newUser ? '<label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required></label>' : "") +
       (!newUser && !admin ? '<label>登入身分<select class="field" name="role"><option value="student">學生</option><option value="teacher">教師</option></select></label>' : "") +
-      '<label>' + (newUser ? "電子郵件" : "電子郵件或展示帳號") +
-      '<input class="field" name="email" ' + (newUser ? 'type="email" autocomplete="email"' : 'type="text" autocomplete="username" autocapitalize="none" spellcheck="false"') + ' required maxlength="200"></label>' +
+      '<label>電子郵件<input class="field" name="email" type="email" autocomplete="' +
+      (newUser ? 'email' : 'username') + '" autocapitalize="none" spellcheck="false" required maxlength="200"></label>' +
       '<label>密碼<input class="field" name="password" type="password" maxlength="160" ' +
       (newUser ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"') + ' required></label>' +
       (!newUser?'<div id="activateFields" hidden><label>一次性啟用碼<input class="field" name="activation" maxlength="128" autocomplete="one-time-code" disabled></label>'+
         '<label>新密碼<input class="field" name="newPassword" type="password" minlength="8" maxlength="160" autocomplete="new-password" disabled></label></div>':'')+
+      (newUser?'<p class="hint">請先閱讀<a href="/privacy">隱私權政策</a>及<a href="/terms">使用條款</a>。姓名與電子郵件會用於帳號和修課服務。</p>':'')+
       '<button class="btn">' + (setup ? "建立管理員" : reg ? "建立帳號" : "登入") + '</button></form>' +
       '<div role="status" id="authStatus" hidden></div><p class="hint">' +
       (newUser ? '<a href="' + (setup ? "/admin" : "/#login") + '">返回登入</a>' :
         '<a href="#forgot">忘記密碼？</a>' + (admin ? ' · <a href="/#login">學生與教師登入</a>' : ' · <a href="/#register">註冊學生帳號</a> · <a href="/admin">管理員入口</a>')) +
-      '</p>' + (!newUser ? '<p class="hint">展示帳號 '+(admin?'<code>admin</code>':'學生 <code>student</code>、教師 <code>teacher</code>')+
-        '，密碼 <code>1234</code>。</p>' : "") + '</section>';
+      '</p></section>';
     const form = root.querySelector("form");
     const fields=form.querySelector("#activateFields");
     function activation(visible){
@@ -575,7 +579,8 @@
         await api("/api/" + action, input);
         if (!root.isConnected) return;
         await syncIdentity();
-        const next = state.user?.mustChangePassword ? "profile" : openDestination() || "dashboard";
+        const next = state.user?.mustChangePassword ? "profile" : returnAfterLogin || openDestination() || "dashboard";
+        if(!state.user?.mustChangePassword)returnAfterLogin="";
         if (setup) location.assign("/admin#dashboard");
         else location.hash = next;
       } catch (err) {
@@ -586,7 +591,7 @@
   }
   function forgot(root) {
     root.innerHTML = '<section class="auth panel">' + heading("重設密碼", "驗證碼為六位數，寄出後 10 分鐘內有效。") +
-      (!state.resetEnabled ? '<p class="notice">這個網站尚未啟用驗證信寄送，請聯絡管理員。</p>' :
+      (!state.resetEnabled ? '<p class="notice">目前以人工方式協助重設密碼。請透過<a href="/support?topic=other">聯絡與申請表單</a>聯絡管理員。</p>' :
       '<form id="resetRequest"><label>登入用的 Email<input class="field" name="email" type="email" autocomplete="email" required></label><button class="btn" type="submit">寄送驗證碼</button></form>' +
       '<form id="resetConfirm" hidden><label>六位數驗證碼<input class="field" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>' +
       '<label>新密碼<input class="field" type="password" name="password" minlength="8" maxlength="160" autocomplete="new-password" required></label>' +
@@ -625,13 +630,9 @@
   }
   async function profile(root) {
     const role = {student:"學生",teacher:"教師",admin:"管理員"}[state.user.role];
-    if(state.user.demo){
-      root.innerHTML = heading("我的帳號") + '<section class="panel"><h2>' + e(state.user.name) + '</h2><p>展示帳號使用固定資料。請用正式帳號編輯個人資料或變更密碼。</p></section>';
-      return;
-    }
     const {user,hasAvatar} = await api("/api/account");
     if (!root.isConnected) return;
-    root.innerHTML = heading("我的帳號") + (user.mustChangePassword ? '<p class="notice">請將學號初始密碼改成至少 8 字元的新密碼，即可進入課程。</p>' : "") + '<section class="auth panel"><h2>' + role + '資料</h2>' +
+    root.innerHTML = heading("我的帳號") + (user.mustChangePassword ? '<p class="notice">請設定至少 8 字元的新密碼，即可使用課程與其他功能。</p>' : "") + '<section class="auth panel"><h2>' + role + '資料</h2>' +
       '<form id="profileForm"><label>姓名<input class="field" name="name" maxlength="80" autocomplete="name" required value="' + e(user.name) + '"></label>' +
       '<label>Email<input class="field" name="email" type="email" maxlength="200" autocomplete="email" required value="' + e(user.email) + '"></label>' +
       '<label>目前密碼（更改 Email 或密碼時必填）<input class="field" name="currentPassword" type="password" maxlength="160" autocomplete="current-password"></label>' +
@@ -639,7 +640,9 @@
       '<button class="btn">儲存個人資料</button></form><p id="profileStatus" role="status" hidden></p></section>' +
       '<section class="auth panel"><h2>我的頭像</h2>' +
       '<img id="avatarPreview" alt="目前頭像" width="100" height="100" '+(hasAvatar?'src="/api/account/avatar"':'hidden')+'>' +
-      '<form id="avatarForm"><label>選擇圖片（PNG、JPEG、WebP，最多 1 MiB）<input class="field" name="avatar" type="file" accept="image/png,image/jpeg,image/webp" required></label><button class="btn">上傳頭像</button></form><p id="avatarStatus" role="status" hidden></p></section>';
+      '<form id="avatarForm"><label>選擇圖片（PNG、JPEG、WebP，最多 1 MiB）<input class="field" name="avatar" type="file" accept="image/png,image/jpeg,image/webp" required></label><button class="btn">上傳頭像</button></form>'+
+      '<button type="button" id="removeAvatar" class="smallbutton" '+(hasAvatar?'':'hidden')+'>移除頭像</button><p id="avatarStatus" role="status" hidden></p></section>'+
+      '<section class="panel"><h2>隱私與資料權利</h2><p><a href="/support">申請閱覽、更正或刪除個人資料</a></p></section>';
     const pForm=root.querySelector("#profileForm");
     pForm.onsubmit=async event=>{
       event.preventDefault();
@@ -650,11 +653,26 @@
         state.user=updated;pForm.elements.currentPassword.value="";pForm.elements.newPassword.value="";
         const name=document.querySelector(".accountname");if(name)name.textContent=updated.name;
         tell(status,"個人資料已儲存。");
-        if(user.mustChangePassword&&!updated.mustChangePassword) location.hash="home";
+        if(user.mustChangePassword&&!updated.mustChangePassword){
+          location.hash=returnAfterLogin||openDestination()||"home";
+          returnAfterLogin="";
+        }
       }catch(err){tell(status,err.message,true);}
       finally{b.disabled=false;}
     };
     const aForm=root.querySelector("#avatarForm");
+    const remove=root.querySelector("#removeAvatar"),avatarStatus=root.querySelector("#avatarStatus");
+    remove.onclick=async()=>{
+      remove.disabled=true;
+      try{
+        const response=await fetch("/api/account/avatar",{method:"DELETE"});
+        if(!response.ok)throw Error((await response.json()).error);
+        const preview=root.querySelector("#avatarPreview");preview.removeAttribute("src");preview.hidden=true;
+        remove.hidden=true;aForm.elements.avatar.focus();
+        tell(avatarStatus,"頭像已移除。");
+      }catch(err){tell(avatarStatus,err.message,true);}
+      finally{remove.disabled=false;}
+    };
     aForm.onsubmit=async event=>{
       event.preventDefault();
       const b=aForm.querySelector("button"),status=root.querySelector("#avatarStatus");
@@ -666,28 +684,28 @@
         const response=await fetch("/api/account/avatar",{method:"POST",headers:{"Content-Type":file.type},body:file});
         if(!response.ok)throw Error((await response.json()).error);
         const preview=root.querySelector("#avatarPreview");preview.src="/api/account/avatar?v="+Date.now();preview.hidden=false;
+        remove.hidden=false;
         aForm.reset();tell(status,"頭像已更新。");
       }catch(err){tell(status,err.message,true);}
       finally{b.disabled=false;}
     };
   }
-  async function demoManage(root){
-    const {courses}=await api("/api/courses");
-    if(!root.isConnected)return;
-    const teacher=state.user.role==="teacher";
-    const capability=teacher?"正式教師帳號可建立課程、匯入修課名單及上傳教材。":
-      "正式管理員帳號可管理帳號、課程、教材、公告及問題回報。";
-    root.innerHTML=heading(teacher?"教學管理展示":"系統管理展示")+
-      '<section class="panel"><h2>示範課程</h2><p class="hint">'+capability+'</p><div class="lessonlist">'+
-      courses.map(c=>'<p><a href="#course/'+encodeURIComponent(c.id)+'">'+e(c.title)+'</a></p>').join("")+'</div></section>';
+  const publicViews=new Set(["home","login","admin","register","setup","forgot","privacy","terms","accessibility","support"]);
+  const policyViews=new Set(["privacy","terms","accessibility","support"]);
+  function loginGate(root,page){
+    const message=page==="course"?"請先登入才能進入教室":"請先登入回課";
+    root.innerHTML=heading(message)+
+      '<section class="panel"><p>登入後可使用教材、觀看進度和其他學習功能。</p><div class="entry-actions">'+
+      '<a class="btn" href="#login">登入後繼續</a><a class="btn secondary" href="/#home">返回課程列表</a></div></section>';
+    root.querySelector('a[href="#login"]').onclick=()=>{returnAfterLogin=location.hash.slice(1);};
   }
-  async function render() {
+  async function render(focusPage=true) {
     stopPlayback?.();stopPlayback=null;stopChat?.();stopChat=null;
     const token = ++generation;
     let { page, id, item } = route();
-    if (state.user?.mustChangePassword) page = "profile";
+    if (state.user?.mustChangePassword&&!policyViews.has(page)) page = "profile";
     const titles = {
-      home: "我的教室",
+      home: state.user?"我的教室":"課程列表",
       course: "課程教室",
       manage: "教學管理",
       line: "LINE 助教",
@@ -702,13 +720,30 @@
       dashboard: "總覽",
       notices: "站內通知",
       users: "使用者管理",
+      privacy: "隱私權政策",
+      terms: "使用條款",
+      accessibility: "無障礙聲明",
+      support: "隱私與無障礙申請",
+      requests: "隱私與無障礙申請管理",
     };
     document.title = (titles[page] || "我的教室") + "｜回課 EchoClass";
     const root = shell(page, titles[page] || "我的教室");
     root.innerHTML = '<p role="status">載入中…</p>';
     window.scrollTo(0, 0);
     try {
-      if (["login", "register", "setup", "admin"].includes(page)) auth(root, page);
+      if (!state.user&&Object.hasOwn(titles,page)&&!publicViews.has(page)) loginGate(root,page);
+      else if (policyViews.has(page)) {
+        const ui=await import("/privacy-ui.js");
+        if(!root.isConnected)return;
+        const operator=state.privacyOperator||"回課 EchoClass 專案團隊";
+        if(page==="support")ui.renderSupport(root,{api,user:state.user,operator});
+        else ui.renderPolicy(root,page,operator);
+      }
+      else if (page === "requests" && state.user?.role === "admin") {
+        const {renderRequests}=await import("/privacy-ui.js");
+        if(root.isConnected)await renderRequests(root,api);
+      }
+      else if (["login", "register", "setup", "admin"].includes(page)) auth(root, page);
       else if (page === "forgot") forgot(root);
       else if (page === "course") await course(root, id || "demo", token);
       else if (page === "line") {
@@ -724,7 +759,7 @@
         const {renderNotices}=await import("/engagement-ui.js");
         if(root.isConnected)await renderNotices(root,{api,user:state.user,updateUnread});
       }
-      else if (page === "users" && state.user?.role==="admin" && !state.user.demo) {
+      else if (page === "users" && state.user?.role==="admin") {
         const {renderUsers}=await import("/engagement-ui.js");
         if(root.isConnected)await renderUsers(root,api,state.user);
       }
@@ -736,7 +771,6 @@
         const {renderShortWall}=await import("/short-ui.js");
         if(root.isConnected)await renderShortWall(root,{api,user:state.user,course:id,clipId:item});
       }
-      else if (page === "manage" && state.user?.demo && isStaff()) await demoManage(root);
       else if (page === "manage" && isStaff()) {
         root.innerHTML =
           heading(state.user.role === "admin" ? "系統管理" : "教學管理") +
@@ -749,17 +783,35 @@
       else await home(root, token);
     } catch (err) {
       if (token !== generation) return;
+      if(err.status===401&&!publicViews.has(page)){
+        state.user=null;
+        loginGate(shell(page,titles[page]),page);
+        return;
+      }
       root.innerHTML =
-        '<div class="panel"><h2>無法載入這個頁面</h2><p class="error">' +
+        '<div class="panel"><h1>無法載入這個頁面</h1><p class="error" role="alert">' +
         e(err.message) +
         '</p><button type="button" class="btn">重試</button> <a class="btn secondary" href="#home">回到教室</a></div>';
       root.querySelector("button").onclick = render;
+    } finally {
+      if(focusPage&&root.isConnected&&document.activeElement===document.body){
+        const heading=root.querySelector("h1")||root;
+        heading.tabIndex=-1;
+        heading.focus({preventScroll:true});
+      }
     }
   }
   addEventListener("hashchange", render);
+  document.querySelector(".skip").addEventListener("click",event=>{
+    const main=document.querySelector("#main");
+    if(!main)return;
+    event.preventDefault();
+    main.focus();
+    main.scrollIntoView({block:"start"});
+  });
   document.addEventListener("visibilitychange",async()=>{
     const user=state.user;
-    if(document.visibilityState!=="visible"||!user||user.demo||user.mustChangePassword)return;
+    if(document.visibilityState!=="visible"||!user||user.mustChangePassword)return;
     try{
       const me=await api("/api/me");
       if(state.user===user&&me.user?.id===user.id)updateUnread(me.unread);
@@ -770,14 +822,14 @@
       await syncIdentity();
     } catch {}
     if (destination && !location.hash) {
-      const page = openDestination() || "login";
+      const page = openDestination();
       history.replaceState(
         null,
         "",
         location.pathname + location.search + "#" + page,
       );
     }
-    await render();
+    await render(false);
   }
   init();
 })();

@@ -117,7 +117,6 @@ async function updateReport(req,db,user){
 
 export async function reportsAPI(req,env,user,path){
   if(!user)return json({error:'請先登入。'},401);
-  if(user.demo)return json({error:'展示帳號無法操作正式問題回報。'},403);
   if(path==='/api/reports'){
     if(req.method==='POST')return submitReport(req,env,user);
     if(req.method==='GET')return listReports(req,env.DB,user);

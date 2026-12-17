@@ -7,8 +7,9 @@ export const shortId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const mimeTypes=['video/mp4','video/quicktime','video/x-matroska','video/webm'];
 const managedCourse="EXISTS(SELECT 1 FROM shorts s JOIN courses c ON c.id=s.course_id WHERE s.id=short_assets.short_id AND (?='admin' OR c.teacher_id=?))";
 const wallScope=`FROM short_assets a JOIN shorts s ON s.id=a.short_id JOIN courses c ON c.id=s.course_id
-  JOIN enrollments e ON e.course_id=c.id AND e.user_id=? JOIN short_asset_reviews r ON r.asset_id=a.id AND r.decision='approve'
-  WHERE c.published=1 AND a.status='published' AND a.published_at IS NOT NULL AND a.youtube_id IS NOT NULL`;
+  LEFT JOIN enrollments e ON e.course_id=c.id AND e.user_id=? JOIN short_asset_reviews r ON r.asset_id=a.id AND r.decision='approve'
+  WHERE c.published=1 AND (c.public_demo=1 OR e.user_id IS NOT NULL)
+  AND a.status='published' AND a.published_at IS NOT NULL AND a.youtube_id IS NOT NULL`;
 const reviewable=['queued','processing','pending'];
 const statusTTL=300000;
 const displayError=error=>String(error.message||'處理暫時失敗。').slice(0,400);
@@ -195,7 +196,7 @@ async function preview(req,env,asset){
 }
 
 export async function assetAPI(req,env,user,path){
-  if(!user||user.demo||!['teacher','admin'].includes(user.role))fail(403,'需要正式的教師或管理員權限。');
+  if(!user||!['teacher','admin'].includes(user.role))fail(403,'需要正式的教師或管理員權限。');
   const match=/^\/api\/short-assets\/([0-9a-f-]+)(?:\/([a-z-]+))?(?:\/(\d+))?$/i.exec(path);
   if(!match||!shortId.test(match[1]))fail(404,'找不到成品。');
   const [,_id,action,index]=match;
@@ -270,7 +271,7 @@ export async function shortWall(req,env,user,path='/api/shorts',courseFilter='')
   const params=new URL(req.url).searchParams,single=path.split('/')[3];
   const cursor=decodeCursor(params.get('cursor')??''),course=courseFilter||params.get('course')||'';
   if(course.length>120||single&&!shortId.test(single))fail(400,'短影音識別資料無效。');
-  if(user.demo||!youtubeEnabled(env)){
+  if(!youtubeEnabled(env)){
     if(single)fail(404,'找不到可播放的短影音。');
     return {items:[],next:null};
   }
@@ -291,7 +292,7 @@ export async function shortWall(req,env,user,path='/api/shorts',courseFilter='')
 }
 
 export async function shortView(req,env,user){
-  if(!user||user.demo||user.role!=='student')fail(403,'需要正式學生帳號。');
+  if(!user||user.role!=='student')fail(403,'需要正式學生帳號。');
   if(req.method!=='POST')fail(405,'不支援此操作。');
   const data=await req.json();
   if(!shortId.test(data?.id??'')||!shortId.test(data?.view??''))fail(400,'短影音識別資料無效。');

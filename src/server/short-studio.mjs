@@ -6,7 +6,7 @@ import {youtubeEnabled} from './youtube.mjs';
 
 export async function shortStudio(req,env,user){
   if(!shortEnabled(env))fail(404,'本站尚未啟用短影音腳本。');
-  if(!user||user.demo||!['teacher','admin'].includes(user.role))fail(403,'需要正式的教師或管理員權限。');
+  if(!user||!['teacher','admin'].includes(user.role))fail(403,'需要正式的教師或管理員權限。');
   if(!['GET','POST'].includes(req.method))fail(405,'不支援此操作。');
   const read=req.method==='GET',data=read?null:await req.json();
   const id=read?new URL(req.url).searchParams.get('course'):data?.course_id;

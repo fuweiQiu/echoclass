@@ -36,10 +36,11 @@ async function studentDashboard(db,user){
       CASE WHEN json_array_length(q.sources)>0 THEN 1 ELSE 0 END answered ${studentQuestionScope}
       ORDER BY q.created_at DESC,q.rowid DESC LIMIT 8`,user.id),
     first(db,`SELECT c.id course_id,c.title course_title,v.id video_id,v.title,w.position
-      FROM enrollments en JOIN courses c ON c.id=en.course_id JOIN course_video_scope m ON m.course_id=c.id
-      JOIN videos v ON v.id=m.video_id JOIN video_watch w ON w.video_id=v.id AND w.user_id=en.user_id
-      LEFT JOIN progress p ON p.user_id=en.user_id AND p.video_id=v.id LEFT JOIN video_jobs j ON j.id=v.id
-      WHERE en.user_id=? AND c.published=1 AND ${usable} AND p.video_id IS NULL AND w.position>=1
+      FROM video_watch w JOIN videos v ON v.id=w.video_id JOIN course_video_scope m ON m.video_id=v.id
+      JOIN courses c ON c.id=m.course_id LEFT JOIN enrollments en ON en.course_id=c.id AND en.user_id=w.user_id
+      LEFT JOIN progress p ON p.user_id=w.user_id AND p.video_id=v.id LEFT JOIN video_jobs j ON j.id=v.id
+      WHERE w.user_id=? AND c.published=1 AND (c.public_demo=1 OR en.user_id IS NOT NULL)
+      AND ${usable} AND p.video_id IS NULL AND w.position>=1
       ORDER BY w.updated_at DESC,c.title LIMIT 1`,user.id)
   ]);
   return {role:user.role,stats,courses,recent,resume};
@@ -93,18 +94,9 @@ async function adminDashboard(env,user){
   return {role:user.role,stats,users,usage,events,services,lineLinked:line.linked};
 }
 
-export async function dashboardAPI(req,env,user,demos){
+export async function dashboardAPI(req,env,user){
   if(!user)return json({error:'請先登入。'},401);
   if(req.method!=='GET')return json({error:'不支援此操作。'},405);
-  if(user.demo){
-    const courses=demos.map(c=>({id:c.id,title:c.title,videos:1,completed:0}));
-    const sampleStats={courses:courses.length,videos:courses.length,segments:demos.reduce((n,c)=>n+c.segments.length,0),questions:0};
-    if(user.role==='teacher')return json({role:user.role,demo:true,stats:sampleStats,references:[],
-      uploads:demos.map(c=>({id:c.id+'-video',title:c.videoTitle,course_title:c.title,course_id:c.id,status:'completed'}))});
-    return json(user.role==='admin'?
-      {role:user.role,demo:true,stats:sampleStats,users:[],usage:[],events:[],services:[],lineLinked:0}:
-      {role:user.role,demo:true,stats:{week:0,questions:0,answered:0},courses,recent:[]});
-  }
   if(user.role==='student')return json(await studentDashboard(env.DB,user));
   if(user.role==='teacher')return json(await teacherDashboard(env.DB,user));
   if(user.role==='admin')return json(await adminDashboard(env,user));
@@ -112,7 +104,7 @@ export async function dashboardAPI(req,env,user,demos){
 }
 
 export async function dashboardUsers(req,env,user){
-  if(user?.role!=='admin'||user.demo)return json({error:'需要正式管理員權限。'},403);
+  if(user?.role!=='admin')return json({error:'需要正式管理員權限。'},403);
   const db=env.DB;
   if(req.method==='GET'){
     const params=new URL(req.url).searchParams,before=params.get('before')??'',search=(params.get('q')??'').trim().slice(0,100);

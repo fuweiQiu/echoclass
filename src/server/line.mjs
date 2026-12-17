@@ -11,8 +11,8 @@ const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const rows=async(db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results;
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const encoder=new TextEncoder();
-const ownedCourse=`SELECT c.id,c.title FROM courses c JOIN enrollments e ON e.course_id=c.id
-  WHERE e.user_id=? AND c.published=1`;
+const ownedCourse=`SELECT c.id,c.title FROM courses c LEFT JOIN enrollments e ON e.course_id=c.id AND e.user_id=?
+  WHERE c.published=1 AND (c.public_demo=1 OR e.user_id IS NOT NULL)`;
 const linkedStudent=`SELECT l.* FROM line_links l JOIN users u ON u.id=l.user_id
   WHERE l.line_id=? AND u.disabled=0 AND u.must_change_password=0 AND u.role='student'`;
 export const lineEnabled=env=>Boolean(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN);
@@ -44,7 +44,7 @@ async function botLinks(env,code){
 
 async function binding(req,env,user){
   if(!user)return json({error:'請先登入。'},401);
-  if(user.role!=='student'||user.demo)return json({error:'LINE 助教綁定僅供正式學生使用。'},403);
+  if(user.role!=='student')return json({error:'LINE 助教綁定僅供正式學生使用。'},403);
   const db=env.DB;
   if(req.method==='GET'){
     const link=await first(db,`SELECT l.line_id,c.title course_title FROM line_links l

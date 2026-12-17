@@ -63,7 +63,7 @@ export async function backgroundHealth(env){
 }
 
 export async function healthAPI(req,env,user){
-  if(user?.role!=='admin'||user.demo)return json({error:'需要正式管理員權限。'},403);
+  if(user?.role!=='admin')return json({error:'需要正式管理員權限。'},403);
   if(req.method!=='GET')return json({error:'不支援此操作。'},405);
   const [database,storage,background,external]=await Promise.all([
     checked('資料庫',async()=>{await env.DB.prepare('SELECT 1 AS ready').first();return result('資料庫','ok','連線正常');}),

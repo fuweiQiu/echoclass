@@ -211,6 +211,18 @@ export function renderLearningMap(root, map, videos, onVideo) {
     actions.append(expand);
     root.prepend(actions);
     root.append(details);
+    const list = make('details', undefined, 'learning-map-list');
+    list.append(make('summary', '以清單查看學習地圖'));
+    const entries = make('ol');
+    for (const item of outline.nodes) {
+      const entry = make('li');
+      if (resources.has(item.videoId)) entry.append(button('播放「' + item.title + '」', () => select(item, true)));
+      else entry.append(make('span',item.title+'（尚未有影片）'));
+      if (item.prerequisites.length) entry.append(make('p','先修：'+item.prerequisites.map(id=>nodes.get(id)?.title).filter(Boolean).join('、'),'hint'));
+      entries.append(entry);
+    }
+    list.append(entries);
+    root.append(list);
   }
   let diagram;
   function select(item, play = false) {

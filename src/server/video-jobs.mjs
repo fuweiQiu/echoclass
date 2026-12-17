@@ -23,7 +23,7 @@ const uuid=()=>crypto.randomUUID();
 const message=e=>String(e?.message||'處理未成功。').slice(0,300);
 
 async function guard(db,user,id){
-  if(!user||user.demo||!['teacher','admin'].includes(user.role))fail(403,'需使用正式教師或管理員帳號。');
+  if(!user||!['teacher','admin'].includes(user.role))fail(403,'需使用正式教師或管理員帳號。');
   if(!canManageCourse(await readCourse(db,id),user))fail(403,'沒有此課程的管理權。');
 }
 async function findJob(db,user,id){
@@ -260,7 +260,7 @@ async function mirrorStep(env,job,retry){
 export async function mediaJobs(req,env,user,path){
   try{
     const db=env.DB,url=new URL(req.url),action=path.split('/').at(-1);
-    if(!user||user.demo)fail(403,'請先以教師或管理員帳號登入。');
+    if(!user)fail(403,'請先以教師或管理員帳號登入。');
     if(req.method==='GET'&&action==='list'){
       const course=url.searchParams.get('course')||'';
       await guard(db,user,course);await expire(db,course);

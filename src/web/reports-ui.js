@@ -38,7 +38,8 @@ function reportForm(status,reload){
   };
   const f=node('form',null,'eng-edit-form');
   const send=button('送出回報',null,true);send.type='submit';
-  f.append(category.label,impact.label,description.label,screenshots.label,filenames,send,status);
+  f.append(category.label,impact.label,description.label,screenshots.label,
+    node('p','附上截圖前，請遮蔽不必要的姓名、電子郵件及其他個人資料。','hint'),filenames,send,status);
   let requestID=crypto.randomUUID();
   f.onsubmit=async event=>{
     event.preventDefault();
@@ -64,7 +65,6 @@ function reportForm(status,reload){
 export async function renderReports(root,{api,user}){
   const heading=title(user?.role==='admin'?'問題回報處理':'問題回報');
   if(!user){root.replaceChildren(heading,panel('登入後回報',link('登入','#login','btn')));return;}
-  if(user.demo){root.replaceChildren(heading,panel('問題回報',node('p','請用正式帳號提交或處理回報。')));return;}
   const admin=user.role==='admin';
   const feedback=statusBox(),list=node('div',null,'report-list'),more=button('載入更多回報');
   more.hidden=true;
